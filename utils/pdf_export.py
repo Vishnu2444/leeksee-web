@@ -2,7 +2,7 @@
 Leaksee — Pure-Python PDF Financial Audit Report Generator.
 
 Generates valid PDF 1.4 documents without external native dependencies so it
-works reliably on Android (Flet/serious_python), Windows, macOS, and Linux.
+works reliably in web deployments without native PDF libraries.
 """
 
 from __future__ import annotations
@@ -12,6 +12,25 @@ from typing import Iterable, Optional
 
 from database.models import Transaction, TransactionType
 
+# A4 Page Geometry (595 x 842 pt)
+_PAGE_WIDTH = 595
+_MARGIN_LEFT = 40
+_MARGIN_RIGHT = 40
+_PRINT_RIGHT = _PAGE_WIDTH - _MARGIN_RIGHT  # 555 pt
+_TOP_Y = 795
+_BOTTOM_Y = 50
+
+# Courier fixed-width advance factor (0.60 * font_size per glyph)
+_COURIER_WIDTH_FACTOR = 0.60
+_TABLE_FONT_SIZE = 8.5
+
+# Explicit Table Column Geometry (all within x = 40 .. 555 pt)
+_COL_DATE_X = 40
+_COL_TYPE_X = 104
+_COL_CAT_X = 150
+_COL_DESC_X = 256
+_COL_AMT_RIGHT = 468
+_COL_BAL_RIGHT = _PRINT_RIGHT  # 555
 
 _CURRENCY_PDF_LABELS = {
     "INR": "Rs.",
@@ -41,10 +60,44 @@ def _pdf_safe_text(text: str) -> str:
     return ascii_clean.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+def _truncate(text: str, max_chars: int) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[: max_chars - 3] + "..."
+
+
 def _fmt_amt(paise: int, currency: str) -> str:
     prefix = _CURRENCY_PDF_LABELS.get(currency, f"{currency} ")
     sign = "-" if paise < 0 else ""
     return f"{sign}{prefix}{abs(paise) / 100:,.2f}"
+
+
+def _text_cmd(font_tag: str, size: float, x: float, y: float, raw_text: str) -> str:
+    safe = _pdf_safe_text(raw_text)
+    return f"BT /{font_tag} {size:g} Tf {x:.2f} {y:.2f} Td ({safe}) Tj ET"
+
+
+def _right_x(right_edge: float, size: float, text: str) -> float:
+    char_w = size * _COURIER_WIDTH_FACTOR
+    return max(float(_MARGIN_LEFT), right_edge - (len(text) * char_w))
+
+
+def _rule_cmd(y: float) -> str:
+    return f"0.5 w 0.65 0.68 0.75 RG {_MARGIN_LEFT} {y:.2f} m {_PRINT_RIGHT} {y:.2f} l S 0 0 0 RG"
+
+
+def _table_header_cmds(y: float) -> list[str]:
+    sz = _TABLE_FONT_SIZE
+    return [
+        _text_cmd("F2", sz, _COL_DATE_X, y, "DATE"),
+        _text_cmd("F2", sz, _COL_TYPE_X, y, "TYPE"),
+        _text_cmd("F2", sz, _COL_CAT_X, y, "CATEGORY"),
+        _text_cmd("F2", sz, _COL_DESC_X, y, "DESCRIPTION"),
+        _text_cmd("F2", sz, _right_x(_COL_AMT_RIGHT, sz, "AMOUNT"), y, "AMOUNT"),
+        _text_cmd("F2", sz, _right_x(_COL_BAL_RIGHT, sz, "BALANCE"), y, "BALANCE"),
+        _rule_cmd(y - 5),
+    ]
 
 
 def generate_audit_pdf_bytes(
@@ -73,79 +126,93 @@ def generate_audit_pdf_bytes(
     )
     generated_str = datetime.now().strftime("%d %b %Y %I:%M %p")
 
-    # Build lines per page: (font_tag, size, text, y_step)
-    # Page size: A4 (595 x 842 pt), margins 42 pt left/right, top y=795, bottom y=50
-    all_rows: list[tuple[str, int, str, int]] = [
-        ("F2", 16, "LEAKSEE FINANCIAL AUDIT REPORT", 22),
-        ("F1", 10, f"Account: {user_name or 'User'} ({profession or 'Individual'})   |   Currency: {currency}", 15),
-        ("F1", 10, f"Audit Period: {period_str}   |   Generated: {generated_str}", 18),
-        ("F1", 9, "-" * 96, 14),
-        ("F2", 11, "LEDGER BALANCE SUMMARY", 16),
-        ("F1", 10, f"Opening Balance : {_fmt_amt(opening_balance_paise, currency)}", 14),
-        ("F1", 10, f"Total Credits   : +{_fmt_amt(total_credits_paise, currency)}", 14),
-        ("F1", 10, f"Total Debits    : -{_fmt_amt(total_debits_paise, currency)}", 14),
-        ("F2", 10, f"Closing Balance : {_fmt_amt(closing_balance_paise, currency)}   (Entries: {len(entry_list)})", 18),
-        ("F1", 9, "-" * 96, 14),
-        ("F2", 10, f"{'DATE':<12} {'TYPE':<8} {'CATEGORY':<15} {'DESCRIPTION':<26} {'AMOUNT':>14} {'BALANCE':>14}", 14),
-        ("F1", 9, "-" * 96, 13),
+    pages_cmds: list[str] = []
+    cur_cmds: list[str] = []
+    y = float(_TOP_Y)
+    page_idx = 1
+
+    def _flush_page() -> None:
+        footer = _pdf_safe_text(f"Page {page_idx}  |  Leaksee Audit")
+        cur_cmds.append(f"BT /F1 8 Tf {_MARGIN_LEFT} 28 Td ({footer}) Tj ET")
+        pages_cmds.append("\n".join(cur_cmds))
+
+    # Document Header & Ledger Balance Summary
+    summary_items = [
+        ("F2", 15, "LEAKSEE FINANCIAL AUDIT REPORT", 22),
+        ("F1", 9.5, f"Account: {user_name or 'User'} ({profession or 'Individual'})  |  Currency: {currency}", 14),
+        ("F1", 9.5, f"Audit Period: {period_str}  |  Generated: {generated_str}", 16),
+        ("RULE", 0, "", 12),
+        ("F2", 10.5, "LEDGER BALANCE SUMMARY", 15),
+        ("F1", 9.5, f"Opening Balance : {_fmt_amt(opening_balance_paise, currency)}", 13),
+        ("F1", 9.5, f"Total Credits   : +{_fmt_amt(total_credits_paise, currency)}", 13),
+        ("F1", 9.5, f"Total Debits    : -{_fmt_amt(total_debits_paise, currency)}", 13),
+        ("F2", 9.5, f"Closing Balance : {_fmt_amt(closing_balance_paise, currency)}  (Entries: {len(entry_list)})", 16),
+        ("RULE", 0, "", 12),
     ]
 
+    for kind, size, raw_text, step in summary_items:
+        if kind == "RULE":
+            cur_cmds.append(_rule_cmd(y + 4))
+        else:
+            cur_cmds.append(_text_cmd(kind, size, _MARGIN_LEFT, y, raw_text))
+        y -= step
+
+    # Table Header
+    cur_cmds.extend(_table_header_cmds(y))
+    y -= 15
+
     if not entry_list:
-        all_rows.append(("F1", 10, "No transactions recorded in the selected audit window.", 16))
+        cur_cmds.append(_text_cmd("F1", 9.5, _MARGIN_LEFT, y, "No transactions recorded in the selected audit window."))
+        y -= 16
     else:
+        sz = _TABLE_FONT_SIZE
         for txn, run_bal in entry_list:
+            if y - 14 < _BOTTOM_Y:
+                _flush_page()
+                page_idx += 1
+                cur_cmds = []
+                y = float(_TOP_Y)
+                cur_cmds.extend(_table_header_cmds(y))
+                y -= 15
+
             is_inc = txn.transaction_type == TransactionType.INCOME
-            t_date = txn.transaction_date.strftime("%Y-%m-%d") if hasattr(txn.transaction_date, "strftime") else str(txn.transaction_date)
+            t_date = (
+                txn.transaction_date.strftime("%Y-%m-%d")
+                if hasattr(txn.transaction_date, "strftime")
+                else str(txn.transaction_date)
+            )
             t_type = "CREDIT" if is_inc else "DEBIT"
             cat_name = txn.category.name if getattr(txn, "category", None) else ("Income" if is_inc else "Expense")
             if getattr(txn, "subcategory", None):
                 cat_name = f"{cat_name}/{txn.subcategory.name}"
-            cat_col = cat_name[:14]
-            desc_col = (txn.description or cat_name)[:25]
+
+            cat_col = _truncate(cat_name, 18)
+            desc_col = _truncate(txn.description or cat_name, 23)
             amt_str = ("+" if is_inc else "-") + _fmt_amt(txn.amount_paise, currency)
             bal_str = _fmt_amt(run_bal, currency)
-            line = f"{t_date:<12} {t_type:<8} {cat_col:<15} {desc_col:<26} {amt_str:>14} {bal_str:>14}"
-            all_rows.append(("F1", 8, line, 12))
 
-    all_rows.append(("F1", 9, "-" * 96, 16))
-    all_rows.append(("F1", 9, "Verified by Leaksee Offline Ledger Engine", 12))
-
-    # Paginate rows onto A4 pages
-    pages_cmds: list[str] = []
-    cur_cmds: list[str] = []
-    y = 795
-
-    def _flush_page(page_num: int):
-        footer = _pdf_safe_text(f"Page {page_num}  |  Leaksee Audit")
-        cur_cmds.append(f"BT /F1 8 Tf 42 28 Td ({footer}) Tj ET")
-        pages_cmds.append("\n".join(cur_cmds))
-
-    page_idx = 1
-    for font_tag, size, raw_text, step in all_rows:
-        if y - step < 50:
-            _flush_page(page_idx)
-            page_idx += 1
-            cur_cmds = []
-            y = 795
-            hdr = _pdf_safe_text(f"{'DATE':<12} {'TYPE':<8} {'CATEGORY':<15} {'DESCRIPTION':<26} {'AMOUNT':>14} {'BALANCE':>14}")
-            cur_cmds.append(f"BT /F2 10 Tf 42 {y} Td ({hdr}) Tj ET")
-            y -= 14
-            sep = _pdf_safe_text("-" * 96)
-            cur_cmds.append(f"BT /F1 9 Tf 42 {y} Td ({sep}) Tj ET")
+            cur_cmds.append(_text_cmd("F1", sz, _COL_DATE_X, y, t_date))
+            cur_cmds.append(_text_cmd("F1", sz, _COL_TYPE_X, y, t_type))
+            cur_cmds.append(_text_cmd("F1", sz, _COL_CAT_X, y, cat_col))
+            cur_cmds.append(_text_cmd("F1", sz, _COL_DESC_X, y, desc_col))
+            cur_cmds.append(_text_cmd("F1", sz, _right_x(_COL_AMT_RIGHT, sz, amt_str), y, amt_str))
+            cur_cmds.append(_text_cmd("F1", sz, _right_x(_COL_BAL_RIGHT, sz, bal_str), y, bal_str))
             y -= 13
 
-        safe = _pdf_safe_text(raw_text)
-        cur_cmds.append(f"BT /{font_tag} {size} Tf 42 {y} Td ({safe}) Tj ET")
-        y -= step
+    if y - 24 < _BOTTOM_Y:
+        _flush_page()
+        page_idx += 1
+        cur_cmds = []
+        y = float(_TOP_Y)
 
-    _flush_page(page_idx)
+    cur_cmds.append(_rule_cmd(y + 3))
+    y -= 12
+    cur_cmds.append(_text_cmd("F1", 9, _MARGIN_LEFT, y, "Verified by Leaksee Offline Ledger Engine"))
+    _flush_page()
 
     # Assemble PDF objects
-    # Object 1: Catalog, Object 2: Pages, Object 3: Courier/F1 (monospace aligns columns!), Object 4: Courier-Bold/F2
-    # Wait: Courier keeps tabular columns perfectly aligned!
     objects: list[bytes] = []
     num_pages = len(pages_cmds)
-    # Page objects start at obj_id = 5, content objects follow each page
     page_obj_ids = [5 + i * 2 for i in range(num_pages)]
     kids_str = " ".join(f"{pid} 0 R" for pid in page_obj_ids)
 
@@ -160,7 +227,7 @@ def generate_audit_pdf_bytes(
         stream_bytes = stream_str.encode("latin-1")
         page_obj = (
             f"{p_id} 0 obj\n"
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_PAGE_WIDTH} 842] "
             f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> "
             f"/Contents {c_id} 0 R >>\nendobj\n"
         ).encode("latin-1")

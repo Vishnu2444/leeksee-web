@@ -37,20 +37,9 @@ data/
 htmlcov/
 coverage.xml
 
-# Kivy
-*.kivy
-
-# Buildozer
-.buildozer/
-bin/
-
 # Logs
 *.log
 
 # OS
 .DS_Store
 Thumbs.db
-
-# Design prototypes / generated reference assets
-web_ui/
-stitch_ai_personal_expense_tracker/

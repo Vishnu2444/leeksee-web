@@ -93,7 +93,7 @@ def _create_startup_backup() -> None:
 def _ensure_schema_migrations(engine: Engine) -> None:
     """
     Idempotently add any new columns defined in ORM models to existing SQLite
-    tables so APK updates never lose existing user rows or fail on schema drift.
+    tables so app updates never lose existing user rows or fail on schema drift.
     """
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())

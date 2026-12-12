@@ -314,6 +314,12 @@ def test_export_audit_pdf_creates_valid_pdf_file(isolated_db, tmp_path, monkeypa
     assert b"%%EOF" in raw
     assert b"LEAKSEE FINANCIAL AUDIT REPORT" in raw
     assert b"Dinner" in raw
+    # Verify header and column coordinates stay within A4 printable bounds (<= 555 pt)
+    import re
+    text_stream = raw.decode("latin-1", errors="ignore")
+    x_coords = [float(m.group(1)) for m in re.finditer(r"BT /F[12] [\d.]+ Tf ([\d.]+) [\d.]+ Td", text_stream)]
+    assert x_coords and all(40.0 <= x <= 555.0 for x in x_coords)
+    assert b"(BALANCE) Tj" in raw
 
 
 def test_calendar_day_selection_updates_insights_and_analysis(isolated_db):

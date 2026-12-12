@@ -48,7 +48,7 @@ from config.settings import (
     COLOR_SURFACE_LOW,
     DEFAULT_CURRENCY,
 )
-from config.theme_manager import theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
 from database.models import User
 from services.ai_service import AIService
 from services.calculation_service import CalculationService
@@ -490,18 +490,21 @@ class AssistantView:
             show_notifications_dialog(self._page)
 
     def build(self) -> ft.Control:
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
+        input_bg = c["glass_pill"]
 
-        # Top App Bar
+        # Top App Bar (clean Spatial Glass header; live time lives in universal bar)
         top_bar = ft.Container(
             bgcolor=card_bg,
-            border=ft.Border.only(bottom=ft.BorderSide(1, border_col)),
-            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.only(bottom=ft.BorderSide(1, c["glass_border_subtle"])),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=10),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -516,37 +519,37 @@ class AssistantView:
                                 tooltip="Back to Dashboard",
                                 on_click=lambda e: self._switch_to_tab(0) if self._switch_to_tab else None,
                             ),
-                            ft.Column(
-                                spacing=2,
+                            ft.Row(
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 controls=[
-                                    ft.Row(
-                                        spacing=6,
-                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                        controls=[
-                                            ft.Image(
-                                                src="icon.png",
-                                                width=20,
-                                                height=20,
-                                                fit="contain",
-                                            ),
-                                            ft.Text("LEAKSEE", size=15, weight=ft.FontWeight.W_800, color=text_col),
-                                            ft.Container(
-                                                bgcolor="#8B5CF6" if is_dark else COLOR_PRIMARY,
-                                                border_radius=6,
-                                                padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                                                content=ft.Text("AI", size=10, weight=ft.FontWeight.W_800, color="#FFFFFF"),
-                                            ),
-                                        ],
+                                    ft.Image(
+                                        src="icon.png",
+                                        width=22,
+                                        height=22,
+                                        fit="contain",
                                     ),
-                                    ft.Row(
-                                        spacing=4,
-                                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                                        controls=[
-                                            ft.Container(width=6, height=6, border_radius=3, bgcolor=COLOR_EMERALD_ACCENT),
-                                            ft.Text("ONLINE", size=9, weight=ft.FontWeight.W_700, color=COLOR_EMERALD_ACCENT),
-                                            ft.Text("•", size=9, color=sub_col),
-                                            self._live_time_text,
-                                        ],
+                                    ft.Text("LEAKSEE", size=16, weight=ft.FontWeight.W_800, color=text_col),
+                                    ft.Container(
+                                        bgcolor="#8B5CF6" if is_dark else COLOR_PRIMARY,
+                                        border_radius=6,
+                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                        content=ft.Text("AI", size=10, weight=ft.FontWeight.W_800, color="#FFFFFF"),
+                                    ),
+                                    ft.Container(
+                                        bgcolor=ft.Colors.with_opacity(0.14, "#10B981"),
+                                        border=ft.Border.all(1, ft.Colors.with_opacity(0.35, "#10B981")),
+                                        border_radius=8,
+                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                        content=ft.Row(
+                                            spacing=4,
+                                            tight=True,
+                                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                            controls=[
+                                                ft.Container(width=6, height=6, border_radius=3, bgcolor=COLOR_EMERALD_ACCENT),
+                                                ft.Text("ONLINE", size=9, weight=ft.FontWeight.W_700, color=COLOR_EMERALD_ACCENT),
+                                            ],
+                                        ),
                                     ),
                                 ],
                             ),
@@ -555,7 +558,6 @@ class AssistantView:
                     ft.Row(
                         spacing=6,
                         controls=[
-                            self._theme_icon,
                             ft.IconButton(
                                 icon=ft.Icons.REFRESH,
                                 icon_color=sub_col,
@@ -587,13 +589,15 @@ class AssistantView:
             ),
         )
 
-        # Top Concierge Banner (Stitch Design)
+        # Top Concierge Banner (Spatial Glass)
         concierge_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.all(18),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=12,
                 controls=[
@@ -908,13 +912,15 @@ class AssistantView:
             ],
         )
 
-        # Floating Bottom Chat Input Bar (Stitch Design)
+        # Floating Bottom Chat Input Bar (Spatial Glass)
         input_bar = ft.Container(
-            bgcolor=card_bg,
+            bgcolor=c["glass_card_elevated"],
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.symmetric(horizontal=8, vertical=4),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.symmetric(horizontal=10, vertical=6),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=20, color=c["spatial_shadow"], offset=ft.Offset(0, 4)),
             content=ft.Row(
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 spacing=6,
@@ -949,16 +955,16 @@ class AssistantView:
         scroll_content = ft.ListView(
             expand=True,
             spacing=16,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
                 concierge_card,
-                ft.Text("Proactive Insights", size=15, weight=ft.FontWeight.W_700, color=COLOR_ON_SURFACE),
+                ft.Text("Proactive Insights", size=15, weight=ft.FontWeight.W_700, color=text_col),
                 insights_carousel,
                 recent_query_box,
-                ft.Text("Recommended Inquiries", size=12, weight=ft.FontWeight.W_700, color=COLOR_OUTLINE),
+                ft.Text("Recommended Inquiries", size=12, weight=ft.FontWeight.W_700, color=sub_col),
                 inquiries_row,
                 self._chat_column,
-                ft.Container(height=80),
+                ft.Container(height=16),
             ],
         )
 
@@ -971,8 +977,7 @@ class AssistantView:
             controls=[
                 top_bar,
                 scroll_content,
-                ft.Container(padding=ft.Padding.symmetric(horizontal=16, vertical=8), content=input_bar),
-                ft.Container(height=50),
+                ft.Container(padding=ft.Padding.symmetric(horizontal=22, vertical=10), content=input_bar),
             ],
         )
 

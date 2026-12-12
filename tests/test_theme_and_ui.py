@@ -519,10 +519,12 @@ def test_ledger_full_working_condition():
     assert analytics._ledger_sort_desc != initial_sort
 
     # Test CSV export
+    from utils.storage import get_data_dir
+    export_dir = str(get_data_dir())
     analytics._export_ledger_csv()
-    csv_files = [f for f in os.listdir("data") if (f.startswith("leaksee_ledger_") or f.startswith("spendora_ledger_")) and f.endswith(".csv")]
+    csv_files = [f for f in os.listdir(export_dir) if (f.startswith("leaksee_ledger_") or f.startswith("spendora_ledger_")) and f.endswith(".csv")]
     assert len(csv_files) > 0
-    latest_csv = os.path.join("data", sorted(csv_files)[-1])
+    latest_csv = os.path.join(export_dir, sorted(csv_files)[-1])
     with open(latest_csv, "r", encoding="utf-8") as f:
         header = f.readline()
         assert "Running_Balance" in header
@@ -543,8 +545,9 @@ def test_analytics_charts_below_calculator():
     ctrl = analytics.build()
     assert ctrl is not None
 
-    # Total 8 cards in calculator tab with the new analytics charts added
-    assert len(analytics._tab_content_container.content.controls) == 8
+    # Total 8 cards across the 3 responsive grid rows in calculator tab
+    card_count = sum(len(row.controls) for row in analytics._tab_content_container.content.controls)
+    assert card_count == 8
 
     # Card 4: Cash flow bar chart
     assert analytics._cashflow_barchart_container.content is not None
@@ -753,26 +756,27 @@ def test_dynamic_theme_mode_toggle_without_restart():
     s_dark = settings.build()
 
     assert theme_manager.is_dark()
-    assert d_dark.controls[0].bgcolor == "#151D30"
-    assert t_dark.controls[0].bgcolor == "#151D30"
-    assert s_dark.controls[0].bgcolor == "#151D30"
+    dark_glass = theme_manager.get_colors()["glass_card"]
+    assert d_dark.controls[0].bgcolor == dark_glass
+    assert t_dark.controls[0].bgcolor == dark_glass
+    assert s_dark.controls[0].bgcolor == dark_glass
 
-    # 2. Toggle to Light Mode - must dynamically return light mode surfaces
+    # 2. Toggle to Light Mode - must dynamically return light spatial glass surfaces
     theme_manager.set_theme(ThemeMode.LIGHT)
     d_light = dash.build()
     t_light = txns.build()
     s_light = settings.build()
 
     assert not theme_manager.is_dark()
-    from config.settings import COLOR_SURFACE_CARD
-    assert d_light.controls[0].bgcolor == COLOR_SURFACE_CARD
-    assert t_light.controls[0].bgcolor == COLOR_SURFACE_CARD
-    assert s_light.controls[0].bgcolor == COLOR_SURFACE_CARD
+    light_glass = theme_manager.get_colors()["glass_card"]
+    assert d_light.controls[0].bgcolor == light_glass
+    assert t_light.controls[0].bgcolor == light_glass
+    assert s_light.controls[0].bgcolor == light_glass
 
     # 3. Toggle back to Dark Mode
     theme_manager.set_theme(ThemeMode.DARK)
     d_dark2 = dash.build()
-    assert d_dark2.controls[0].bgcolor == "#151D30"
+    assert d_dark2.controls[0].bgcolor == dark_glass
 
 
 def test_settings_theme_buttons_dynamic_colors():

@@ -55,7 +55,7 @@ from config.settings import (
     DEFAULT_CURRENCY,
     CURRENCY_SYMBOLS,
 )
-from config.theme_manager import theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
 from database.models import Transaction, User
 from services.analytics_service import AnalyticsService
 from services.calculation_service import CalculationService
@@ -496,23 +496,27 @@ class DashboardView:
         self._open_quick_add_modal(e, txn_type="INCOME")
 
     def build(self) -> ft.Control:
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
 
-        # Top Status / Header Area
+        # Top Status / Header Area (Spatial Glass; live clock lives in universal top bar)
         top_bar = ft.Container(
-            bgcolor="#151D30" if is_dark else COLOR_SURFACE_CARD,
-            border=ft.Border.only(bottom=ft.BorderSide(1, border_col)),
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
+            border=ft.Border.only(bottom=ft.BorderSide(1, c["glass_border_subtle"])),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=12),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
                     ft.Column(
                         spacing=2,
+                        tight=True,
                         controls=[
                             ft.Row(
                                 spacing=6,
@@ -528,13 +532,12 @@ class DashboardView:
                                         "LEAKSEE",
                                         size=12,
                                         weight=ft.FontWeight.W_800,
-                                        color=COLOR_PRIMARY,
+                                        color=c["primary"],
                                     ),
                                 ],
                             ),
                             self._greeting_title,
                             self._greeting_subtext,
-                            self._live_date_badge,
                         ],
                     ),
                     ft.Row(
@@ -546,7 +549,7 @@ class DashboardView:
                                     controls=[
                                         ft.IconButton(
                                             icon=ft.Icons.NOTIFICATIONS_OUTLINED,
-                                            icon_color=sub_col,
+                                            icon_color=text_col,
                                             icon_size=22,
                                             tooltip="Notifications & Activity",
                                             on_click=self._open_notifications_sheet,
@@ -562,7 +565,6 @@ class DashboardView:
                                     ],
                                 ),
                             ),
-                            self._theme_icon,
                             # User Avatar with online indicator (Clickable -> Settings)
                             ft.Container(
                                 ink=True,
@@ -755,23 +757,25 @@ class DashboardView:
 
         cat_btn = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=20,
             padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            animate=SPATIAL_ANIMATION,
             ink=True,
             content=ft.Row(
                 spacing=6,
                 tight=True,
                 controls=[
-                    ft.Icon(ft.Icons.DASHBOARD_CUSTOMIZE, color=COLOR_PRIMARY, size=18),
+                    ft.Icon(ft.Icons.DASHBOARD_CUSTOMIZE, color=c["primary"], size=18),
                     ft.Text("Categories", size=13, weight=ft.FontWeight.W_600, color=text_col),
                     ft.Container(
                         width=16,
                         height=16,
                         border_radius=8,
-                        bgcolor=f"{COLOR_PRIMARY}33",
+                        bgcolor=ft.Colors.with_opacity(0.20, c["primary"]),
                         alignment=ft.Alignment.CENTER,
-                        content=ft.Text("+", size=10, weight=ft.FontWeight.W_800, color=COLOR_PRIMARY),
+                        content=ft.Text("+", size=10, weight=ft.FontWeight.W_800, color=c["primary"]),
                     ),
                 ],
             ),
@@ -780,15 +784,17 @@ class DashboardView:
 
         analytics_btn = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=20,
             padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            animate=SPATIAL_ANIMATION,
             ink=True,
             content=ft.Row(
                 spacing=6,
                 tight=True,
                 controls=[
-                    ft.Icon(ft.Icons.TRENDING_UP, color=COLOR_SECONDARY, size=18),
+                    ft.Icon(ft.Icons.TRENDING_UP, color=c["secondary"], size=18),
                     ft.Text("Analytics", size=13, weight=ft.FontWeight.W_600, color=text_col),
                 ],
             ),
@@ -809,14 +815,16 @@ class DashboardView:
         ) -> ft.Container:
             return ft.Container(
                 bgcolor=card_bg,
+                blur=SPATIAL_BLUR,
                 border=ft.Border.all(1, border_col),
                 border_radius=24,
-                padding=ft.Padding.all(18),
+                padding=ft.Padding.all(20),
+                animate=SPATIAL_ANIMATION,
                 shadow=ft.BoxShadow(
-                    spread_radius=1,
-                    blur_radius=16,
-                    color="#00000033" if is_dark else "#0D132208",
-                    offset=ft.Offset(0, 4),
+                    spread_radius=0,
+                    blur_radius=24,
+                    color=c["spatial_shadow"],
+                    offset=ft.Offset(0, 6),
                 ),
                 content=ft.Column(
                     spacing=14,
@@ -842,7 +850,7 @@ class DashboardView:
 
         breakdown_card = _build_breakdown_card(
             "Spending Breakdown",
-            COLOR_PRIMARY,
+            c["primary"],
             self._legend_column,
             self._donut_container,
         )
@@ -851,6 +859,15 @@ class DashboardView:
             COLOR_EMERALD_ACCENT,
             self._income_legend_column,
             self._income_donut_container,
+        )
+
+        breakdowns_grid = ft.ResponsiveRow(
+            spacing=16,
+            run_spacing=16,
+            controls=[
+                ft.Container(col={"xs": 12, "lg": 6}, content=breakdown_card),
+                ft.Container(col={"xs": 12, "lg": 6}, content=income_breakdown_card),
+            ],
         )
 
         # Recent Expenses Section
@@ -872,18 +889,38 @@ class DashboardView:
             ],
         )
 
+        recent_panel = ft.Container(
+            bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
+            border=ft.Border.all(1, border_col),
+            border_radius=24,
+            padding=ft.Padding.all(18),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(
+                spread_radius=0,
+                blur_radius=22,
+                color=c["spatial_shadow"],
+                offset=ft.Offset(0, 6),
+            ),
+            content=ft.Column(
+                spacing=10,
+                controls=[
+                    recent_header,
+                    self._recent_list,
+                ],
+            ),
+        )
+
         scroll_content = ft.ListView(
             expand=True,
-            spacing=16,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            spacing=18,
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
                 hero_card,
                 quick_actions_row,
-                breakdown_card,
-                income_breakdown_card,
-                recent_header,
-                self._recent_list,
-                ft.Container(height=80),
+                breakdowns_grid,
+                recent_panel,
+                ft.Container(height=28),
             ],
         )
 
@@ -906,12 +943,13 @@ class DashboardView:
             currency = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY
             start_d, end_d = date_range_this_month()
 
-            is_dark = theme_manager.is_dark()
-            primary_col = "#C0C1FF" if is_dark else COLOR_PRIMARY
-            sub_col = "#908FA0" if is_dark else COLOR_ON_SURFACE_VARIANT
-            card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-            border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-            text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
+            c = theme_manager.get_colors()
+            is_dark = c["is_dark"]
+            primary_col = c["primary"]
+            sub_col = c["on_surface_variant"]
+            card_bg = c["glass_card"]
+            border_col = c["outline_variant"]
+            text_col = c["on_surface"]
 
             # Update Header User Spans
             self._greeting_subtext.spans = [

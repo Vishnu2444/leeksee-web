@@ -87,7 +87,7 @@ from config.settings import (
     CURRENCY_SYMBOLS,
     DEFAULT_CURRENCY,
 )
-from config.theme_manager import theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
 from database.models import Category, Transaction, TransactionType, User
 from services.analytics_service import AnalyticsService
 from services.calculation_service import CalculationService
@@ -430,7 +430,8 @@ class AnalyticsView:
             except Exception:
                 pass
         if hasattr(self, "_top_bar") and self._top_bar:
-            self._top_bar.bgcolor = "#1E293B" if is_dark else COLOR_SURFACE_CARD
+            c = theme_manager.get_colors()
+            self._top_bar.bgcolor = c["glass_card"]
             try:
                 self._top_bar.update()
             except Exception:
@@ -1183,13 +1184,14 @@ class AnalyticsView:
     def _build_calculator_view(self) -> ft.Control:
         """Render the Gain / Loss Calculator + Scenario Simulation + Month Planner + Analytics Charts."""
         self._render_calendar_days()
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        input_bg = c["glass_pill"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
+        primary_col = c["primary"]
 
         self._ledger_search_field.text_style = ft.TextStyle(size=13, color=text_col)
         self._ledger_search_field.hint_style = ft.TextStyle(size=12, color=sub_col)
@@ -1324,11 +1326,13 @@ class AnalyticsView:
 
         calc_hero_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=22,
-            padding=ft.Padding.all(16),
+            padding=ft.Padding.all(18),
+            animate=SPATIAL_ANIMATION,
             shadow=ft.BoxShadow(
-                spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D13220A", offset=ft.Offset(0, 4)
+                spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)
             ),
             content=ft.Column(
                 spacing=12,
@@ -1544,11 +1548,13 @@ class AnalyticsView:
 
         calc_inputs_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=22,
-            padding=ft.Padding.all(16),
+            padding=ft.Padding.all(18),
+            animate=SPATIAL_ANIMATION,
             shadow=ft.BoxShadow(
-                spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D13220A", offset=ft.Offset(0, 4)
+                spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)
             ),
             content=ft.Column(
                 spacing=14,
@@ -2095,17 +2101,35 @@ class AnalyticsView:
 
         return ft.ListView(
             expand=True,
-            spacing=14,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            spacing=16,
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
-                calc_hero_card,
-                calc_inputs_card,
-                planner_card,
-                barchart_card,
-                piechart_card,
-                trajectory_card,
-                budget_rule_card,
-                takeaways_card,
+                ft.ResponsiveRow(
+                    spacing=16,
+                    run_spacing=16,
+                    controls=[
+                        ft.Container(col={"xs": 12, "lg": 6}, content=calc_hero_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=calc_inputs_card),
+                    ],
+                ),
+                ft.ResponsiveRow(
+                    spacing=16,
+                    run_spacing=16,
+                    controls=[
+                        ft.Container(col={"xs": 12, "lg": 6}, content=barchart_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=piechart_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=trajectory_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=budget_rule_card),
+                    ],
+                ),
+                ft.ResponsiveRow(
+                    spacing=16,
+                    run_spacing=16,
+                    controls=[
+                        ft.Container(col={"xs": 12, "lg": 6}, content=planner_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=takeaways_card),
+                    ],
+                ),
             ],
         )
 
@@ -2264,7 +2288,7 @@ class AnalyticsView:
         card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
         text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
         sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
+        primary_col = c["primary"]
         currency = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY
 
         is_income = txn.transaction_type == TransactionType.INCOME
@@ -2372,13 +2396,14 @@ class AnalyticsView:
 
     def _build_ledger_view(self) -> ft.Control:
         """Render the complete, interactive double-entry style Financial Ledger."""
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        input_bg = c["glass_pill"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
+        primary_col = c["primary"]
 
         self._ledger_search_field.text_style = ft.TextStyle(size=13, color=text_col)
         self._ledger_search_field.hint_style = ft.TextStyle(size=12, color=sub_col)
@@ -2760,8 +2785,8 @@ class AnalyticsView:
 
         return ft.ListView(
             expand=True,
-            spacing=14,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            spacing=16,
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
                 ledger_header_card,
                 ledger_bento_strip,
@@ -2781,17 +2806,20 @@ class AnalyticsView:
 
     def build(self) -> ft.Control:
         """Construct Flet layout for Insights / Total Expenses & Analytics screen."""
-        is_dark = theme_manager.is_dark()
-        top_bg = "#1E293B" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        pill_bg = "#1E2433" if is_dark else COLOR_SURFACE_CONTAINER
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        top_bg = c["glass_card"]
+        border_col = c["glass_border_subtle"]
+        text_col = c["on_surface"]
+        pill_bg = c["glass_pill"]
 
-        # Top App Bar
+        # Top App Bar (clean single-line Spatial Glass header; live time lives in universal bar)
         top_bar = ft.Container(
             bgcolor=top_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.only(bottom=ft.BorderSide(1, border_col)),
-            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=10),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -2803,20 +2831,13 @@ class AnalyticsView:
                         tooltip="Back to Home",
                         on_click=lambda e: self._switch_to_tab(0) if self._switch_to_tab else None,
                     ),
-                    ft.Column(
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=1,
-                        controls=[
-                            ft.Text(
-                                "Insights",
-                                color=text_col,
-                                size=17,
-                                weight=ft.FontWeight.W_800,
-                            ),
-                            self._live_time_text,
-                        ],
+                    ft.Text(
+                        "Insights",
+                        color=text_col,
+                        size=18,
+                        weight=ft.FontWeight.W_800,
                     ),
-                    self._theme_icon,
+                    ft.Container(width=40),
                 ],
             ),
         )
@@ -2825,13 +2846,15 @@ class AnalyticsView:
         # Top Segmented Control Pill: [ Gain / Loss Calculator | Ledger History ]
         self._update_segmented_header()
         segmented_pill = ft.Container(
-            margin=ft.Padding.symmetric(horizontal=16, vertical=6),
+            margin=ft.Margin.symmetric(horizontal=22, vertical=10),
             bgcolor=pill_bg,
-            border=ft.Border.all(1, "#334155" if is_dark else f"{COLOR_OUTLINE_VARIANT}66"),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.all(1, c["glass_border"]),
             border_radius=24,
-            padding=ft.Padding.all(3),
+            padding=ft.Padding.all(4),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
-                spacing=0,
+                spacing=4,
                 controls=[self._btn_calculator, self._btn_ledger],
             ),
         )
@@ -2884,13 +2907,14 @@ class AnalyticsView:
 
     def _refresh_calculator_and_charts(self, user_id: int, currency: str, sym: str) -> None:
         """Refresh Calculator month summaries and the new analytics charts."""
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        input_bg = c["glass_pill"]
         text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
+        sub_col = c["on_surface_variant"]
+        primary_col = c["primary"]
 
         self._ledger_search_field.text_style = ft.TextStyle(size=13, color=text_col)
         self._ledger_search_field.hint_style = ft.TextStyle(size=12, color=sub_col)
@@ -3468,13 +3492,14 @@ class AnalyticsView:
 
     def _refresh_ledger_view(self, user_id: int, currency: str, sym: str) -> None:
         """Calculate exact chronological running balances and populate ledger entries."""
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        input_bg = c["glass_pill"]
         text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
+        sub_col = c["on_surface_variant"]
+        primary_col = c["primary"]
 
         self._ledger_search_field.text_style = ft.TextStyle(size=13, color=text_col)
         self._ledger_search_field.hint_style = ft.TextStyle(size=12, color=sub_col)

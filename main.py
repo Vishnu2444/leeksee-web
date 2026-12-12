@@ -1,19 +1,18 @@
 """
-Leaksee — Main Application Entry Point (Flet 1.0).
+Leaksee — Spatial Web Application Entry Point (Flet 1.0).
 
-Engineered to match Google Stitch "Trackz AI Expense Tracker" design:
-- Dual Responsive Shell: Centers beautifully on Desktop/Web, expands seamlessly on Mobile
-- Centralized Dark Mode & Dynamic Theme Toggling
-- Responsive 5-Slot Dock Navigation Bar:
-    - Tab 0: Home (Dashboard with Balance, Sparkline, Overview, AI Insight, Recent Transactions)
-    - Tab 1: History (Searchable & Filterable transactions list with active chips)
-    - Tab 2: AI Log (AI Financial Concierge chat & actionable insights)
-    - Tab 3: Analytics (Net Gain/Loss, Category charts, Simulation sandbox)
-    - Tab 4: Settings (Profile edit, Currency picker, Cloud backup, Theme segmented buttons)
+Full-Viewport Spatial Glassmorphism Web Shell:
+- Full-bleed atmospheric background photo with animated Light/Dark frosted scrim
+- Smooth Liquid Dark Mode Toggle & synchronized fluid animations
+- Whole-Website Responsive Orientation:
+    - Desktop / Wide Web (>= 860px): Spatial Glass Left Sidebar + Full-Width Fluid Workspace
+    - Mobile / Narrow Web (< 860px): Full-bleed edge-to-edge layout + Spatial Glass Bottom Dock
+- Single Universal Live Date/Time Status Bar (eliminating redundant in-view clocks)
 
 Run with:
-    python main.py         # Desktop / Mobile preview
-    python main.py --web   # Web browser mode
+    python main.py               # Launch web app and open in browser
+    python main.py --headless  # Serve web app without auto-opening browser
+    flet run --web main.py     # Launch with Flet hot-reload in web mode
 """
 
 from __future__ import annotations
@@ -22,31 +21,23 @@ import logging
 import os
 import sys
 import warnings
+from datetime import datetime
+from typing import Optional
 
 # Clean console warnings for Flet 1.0
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-from datetime import datetime
 import flet as ft
-import utils.flet_compat  # Flet 1.0 structural and control compatibility layer
+import utils.flet_compat  # Flet 1.0 & FastAPI compatibility layer
 
-from services.clock_service import clock_service
-
-from config.settings import (
-    COLOR_BACKGROUND,
-    COLOR_ON_PRIMARY,
-    COLOR_ON_SURFACE,
-    COLOR_OUTLINE_VARIANT,
-    COLOR_PRIMARY,
-    COLOR_PRIMARY_CONTAINER,
-    COLOR_SECONDARY,
-    COLOR_SURFACE_CARD,
-    COLOR_SURFACE_CONTAINER,
-    COLOR_SURFACE_LOW,
-    DEBUG,
-    LOG_LEVEL,
+from components.liquid_theme_toggle import LiquidThemeToggle
+from config.settings import LOG_LEVEL
+from config.theme_manager import (
+    SPATIAL_ANIMATION,
+    SPATIAL_BLUR,
+    SPATIAL_SCRIM_BLUR,
+    theme_manager,
 )
-from config.theme_manager import ThemeMode, theme_manager
 from database.database import init_db
 from database.models import Transaction
 from screens.analytics.analytics_screen import AnalyticsView
@@ -56,6 +47,7 @@ from screens.onboarding.welcome_screen import WelcomeView
 from screens.personalization.personalization_screen import PersonalizationView
 from screens.transactions.add_edit_transaction_screen import AddEditTransactionView
 from screens.transactions.transactions_screen import TransactionsView
+from services.clock_service import clock_service
 from services.profile_service import ProfileService
 
 logging.basicConfig(
@@ -66,25 +58,14 @@ logger = logging.getLogger(__name__)
 
 
 def main(page: ft.Page) -> None:
-    """Flet application bootstrap with responsive Web and Mobile support."""
+    """Flet web application bootstrap with Spatial UI and full-website orientation."""
     # 1. Initialize SQLite Database & Tables
     init_db()
 
-    # 2. Window & Page Settings
-    page.title = "LEAKSEE — Intelligent Financial AI"
+    # 2. Page Settings
+    page.title = "LEAKSEE — Spatial Financial AI"
     page.padding = 0
     page.spacing = 0
-
-    # Mobile viewport defaults (for desktop preview window)
-    if hasattr(page, "window") and page.window:
-        page.window.width = 440
-        page.window.height = 890
-        page.window.min_width = 360
-        page.window.min_height = 680
-        try:
-            page.window.icon = "assets/icon.png"
-        except Exception:
-            pass
 
     # 3. Theme Initialization
     theme_manager.set_page(page)
@@ -95,15 +76,13 @@ def main(page: ft.Page) -> None:
 
     profile_service = ProfileService()
 
-    # 4. Responsive Container Shell
-    # On Mobile devices (< 500px width), it stretches fluidly (100% width).
-    # On Web/Desktop (>= 500px width), it stays centered within a 440px phone canvas.
+    # 4. Smooth Crossfade Content Switcher
     content_switcher = ft.AnimatedSwitcher(
         content=ft.Container(expand=True),
-        duration=220,
-        reverse_duration=160,
-        switch_in_curve=ft.AnimationCurve.EASE_IN_OUT,
-        switch_out_curve=ft.AnimationCurve.EASE_IN_OUT,
+        duration=320,
+        reverse_duration=220,
+        switch_in_curve=ft.AnimationCurve.EASE_IN_OUT_CUBIC,
+        switch_out_curve=ft.AnimationCurve.EASE_IN_OUT_CUBIC,
         transition=ft.AnimatedSwitcherTransition.FADE,
         expand=True,
     )
@@ -113,55 +92,33 @@ def main(page: ft.Page) -> None:
         ctrl.key = key_tag
         content_switcher.content = ctrl
 
-    def _is_wide() -> bool:
-        return page.width is not None and page.width >= 500
+    def _is_desktop() -> bool:
+        return page.width is None or page.width >= 860
 
-    app_container = ft.Container(
-        content=content_area,
-        width=440 if _is_wide() else None,
-        expand=True,
-        alignment=ft.Alignment.TOP_CENTER,
-    )
+    def _is_full_sidebar() -> bool:
+        return page.width is None or page.width >= 1120
 
-    shell_wrapper = ft.Container(
-        content=ft.SafeArea(content=app_container, expand=True),
-        alignment=ft.Alignment.TOP_CENTER,
-        expand=True,
-        bgcolor=active_colors["background"],
-        animate=ft.Animation(240, ft.AnimationCurve.EASE_IN_OUT),
-    )
-
-    def _on_page_resize(e):
-        wide = _is_wide()
-        app_container.width = 440 if wide else None
-        try:
-            app_container.update()
-        except Exception:
-            pass
-
-    page.on_resize = _on_page_resize
-
-    # 5. Bottom Navigation Dock (Google Stitch 5-Slot Dock)
-    # [ Home | History | (Floating AI Assist) | Analytics | Settings ]
+    # 5. Navigation State & Helpers (forward-declared callbacks)
     current_tab = [0]
-    dock_slot_controls = []
+    dock_slot_controls: list[tuple[Optional[ft.Icon], Optional[ft.Container]]] = []
+    sidebar_items: list[dict] = []
 
     def _get_dock_colors():
         c = theme_manager.get_colors()
+        return c["primary"], c["outline"], c["glass_rail"], c["glass_border"]
+
+    def _update_nav_ui() -> None:
+        c = theme_manager.get_colors()
         active_col = c["primary"]
         inactive_col = c["outline"]
-        bg_col = c["surface_card"]
-        border_col = c["outline_variant"]
-        return active_col, inactive_col, bg_col, border_col
-
-    def _update_dock_ui():
-        active_col, inactive_col, bg_col, border_col = _get_dock_colors()
         cur = current_tab[0]
-        stitch_dock.bgcolor = bg_col
-        stitch_dock.border = ft.Border.only(top=ft.BorderSide(1, border_col))
+
+        # Mobile bottom dock
+        stitch_dock.bgcolor = c["glass_rail"]
+        stitch_dock.border = ft.Border.only(top=ft.BorderSide(1, c["glass_border"]))
         for idx, (icon_ctrl, dot_ctrl) in enumerate(dock_slot_controls):
-            if icon_ctrl is not None:
-                is_active = (idx == cur)
+            if icon_ctrl is not None and dot_ctrl is not None:
+                is_active = idx == cur
                 icon_ctrl.color = active_col if is_active else inactive_col
                 dot_ctrl.bgcolor = active_col if is_active else "transparent"
         try:
@@ -169,9 +126,49 @@ def main(page: ft.Page) -> None:
         except Exception:
             pass
 
+        # Desktop spatial sidebar
+        full_sb = _is_full_sidebar()
+        sidebar_panel.width = 236 if full_sb else 82
+        sidebar_panel.bgcolor = c["glass_rail"]
+        sidebar_panel.border = ft.Border.all(1, c["glass_border"])
+        sidebar_panel.shadow = ft.BoxShadow(
+            spread_radius=0, blur_radius=26, color=c["spatial_shadow"], offset=ft.Offset(0, 8)
+        )
+        sidebar_brand_text_col.visible = full_sb
+        sidebar_add_label.visible = full_sb
+
+        for item in sidebar_items:
+            is_active = item["idx"] == cur
+            row_box: ft.Container = item["container"]
+            icon_ctrl: ft.Icon = item["icon"]
+            label_ctrl: ft.Text = item["label"]
+            pill_dot: ft.Container = item["dot"]
+
+            row_box.bgcolor = (
+                (ft.Colors.with_opacity(0.24, "#6384FF") if c["is_dark"] else ft.Colors.with_opacity(0.14, "#2A5BFF"))
+                if is_active
+                else "transparent"
+            )
+            row_box.border = (
+                ft.Border.all(1, c["glass_border_active"])
+                if is_active
+                else ft.Border.all(1, "transparent")
+            )
+            icon_ctrl.color = active_col if is_active else c["on_surface_variant"]
+            label_ctrl.color = c["on_surface"] if is_active else c["on_surface_variant"]
+            label_ctrl.weight = ft.FontWeight.W_700 if is_active else ft.FontWeight.W_500
+            label_ctrl.visible = full_sb
+            pill_dot.visible = is_active and full_sb
+            pill_dot.bgcolor = active_col
+
+        try:
+            sidebar_panel.update()
+        except Exception:
+            pass
+
     def _build_dock_slot(idx: int, icon_name: str, tooltip_str: str) -> ft.Container:
         active_col, inactive_col, _, _ = _get_dock_colors()
-        is_active = (idx == current_tab[0])
+        is_active = idx == current_tab[0]
         icon_ctrl = ft.Icon(icon_name, size=24, color=active_col if is_active else inactive_col)
         dot_ctrl = ft.Container(
             width=5,
@@ -196,26 +193,24 @@ def main(page: ft.Page) -> None:
             ),
         )
 
-    # Slots 0 and 1
-    slot_0 = _build_dock_slot(0, ft.Icons.HOME, "Home")
-    slot_1 = _build_dock_slot(1, ft.Icons.RECEIPT_LONG, "History")
+    slot_0 = _build_dock_slot(0, ft.Icons.HOME_ROUNDED, "Home")
+    slot_1 = _build_dock_slot(1, ft.Icons.RECEIPT_LONG_ROUNDED, "History")
 
-    # Slot 2: Center Elevated Floating AI Assist Action Button
     dock_slot_controls.append((None, None))
     slot_2_fab = ft.Container(
-        margin=ft.Margin(top=-22, left=0, right=0, bottom=0),
+        margin=ft.Margin(top=-20, left=0, right=0, bottom=0),
         width=52,
         height=52,
         border_radius=26,
         gradient=ft.LinearGradient(
             begin=ft.Alignment.TOP_LEFT,
             end=ft.Alignment.BOTTOM_RIGHT,
-            colors=["#1E58FF", "#712AE2"],
+            colors=["#3B82F6", "#8B5CF6"],
         ),
         shadow=ft.BoxShadow(
             spread_radius=1,
-            blur_radius=16,
-            color="#712AE266",
+            blur_radius=18,
+            color=ft.Colors.with_opacity(0.4, "#712AE2"),
             offset=ft.Offset(0, 4),
         ),
         alignment=ft.Alignment.CENTER,
@@ -225,17 +220,18 @@ def main(page: ft.Page) -> None:
         content=ft.Icon(ft.Icons.AUTO_AWESOME, color="#FFFFFF", size=24),
     )
 
-    # Slots 3 and 4
-    slot_3 = _build_dock_slot(3, ft.Icons.BAR_CHART, "Analytics")
-    slot_4 = _build_dock_slot(4, ft.Icons.SETTINGS, "Settings")
+    slot_3 = _build_dock_slot(3, ft.Icons.BAR_CHART_ROUNDED, "Insights")
+    slot_4 = _build_dock_slot(4, ft.Icons.SETTINGS_ROUNDED, "Settings")
 
     stitch_dock = ft.Container(
-        bgcolor=active_colors["surface_card"],
-        border=ft.Border.only(top=ft.BorderSide(1, active_colors["outline_variant"])),
-        border_radius=ft.BorderRadius(top_left=28, top_right=28, bottom_left=0, bottom_right=0),
-        shadow=ft.BoxShadow(spread_radius=1, blur_radius=20, color="#00000018", offset=ft.Offset(0, -4)),
+        bgcolor=active_colors["glass_rail"],
+        blur=SPATIAL_BLUR,
+        border=ft.Border.only(top=ft.BorderSide(1, active_colors["glass_border"])),
+        border_radius=ft.BorderRadius(top_left=26, top_right=26, bottom_left=0, bottom_right=0),
+        shadow=ft.BoxShadow(spread_radius=1, blur_radius=20, color=ft.Colors.with_opacity(0.14, "#000000"), offset=ft.Offset(0, -4)),
         padding=ft.Padding.symmetric(horizontal=16, vertical=6),
-        animate=ft.Animation(240, ft.AnimationCurve.EASE_IN_OUT),
+        animate=SPATIAL_ANIMATION,
+        visible=not _is_desktop(),
         content=ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_AROUND,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -243,62 +239,186 @@ def main(page: ft.Page) -> None:
         ),
     )
 
-    # 5.5 Universal Real-Time Top Status Bar (Visible everywhere across all views)
+    # 6. Desktop Spatial Glass Sidebar
+    sidebar_brand_text_col = ft.Column(
+        spacing=1,
+        tight=True,
+        controls=[
+            ft.Text("LEAKSEE", size=16, weight=ft.FontWeight.W_800, color=active_colors["on_surface"]),
+            ft.Text("Spatial Finance AI", size=11, weight=ft.FontWeight.W_500, color=active_colors["primary"]),
+        ],
+    )
+    sidebar_header = ft.Container(
+        padding=ft.Padding.symmetric(horizontal=8, vertical=6),
+        content=ft.Row(
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[
+                ft.Container(
+                    width=38,
+                    height=38,
+                    border_radius=12,
+                    bgcolor=ft.Colors.with_opacity(0.18, "#6384FF"),
+                    border=ft.Border.all(1, active_colors["glass_border"]),
+                    alignment=ft.Alignment.CENTER,
+                    content=ft.Image(src="icon.png", width=24, height=24, fit="contain"),
+                ),
+                sidebar_brand_text_col,
+            ],
+        ),
+    )
+
+    def _build_sidebar_nav_item(idx: int, icon_name: str, label: str) -> ft.Container:
+        icon_ctrl = ft.Icon(icon_name, size=20, color=active_colors["on_surface_variant"])
+        label_ctrl = ft.Text(label, size=14, weight=ft.FontWeight.W_600, color=active_colors["on_surface_variant"], expand=True)
+        pill_dot = ft.Container(width=6, height=6, border_radius=3, bgcolor=active_colors["primary"], visible=False)
+        box = ft.Container(
+            border_radius=16,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=11),
+            ink=True,
+            animate=SPATIAL_ANIMATION,
+            tooltip=label,
+            on_click=lambda e, i=idx: _switch_tab(i),
+            content=ft.Row(
+                spacing=12,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[icon_ctrl, label_ctrl, pill_dot],
+            ),
+        )
+        sidebar_items.append({
+            "idx": idx,
+            "container": box,
+            "icon": icon_ctrl,
+            "label": label_ctrl,
+            "dot": pill_dot,
+        })
+        return box
+
+    sidebar_nav_col = ft.Column(
+        spacing=6,
+        expand=True,
+        controls=[
+            _build_sidebar_nav_item(0, ft.Icons.HOME_ROUNDED, "Dashboard"),
+            _build_sidebar_nav_item(1, ft.Icons.RECEIPT_LONG_ROUNDED, "History"),
+            _build_sidebar_nav_item(2, ft.Icons.AUTO_AWESOME, "AI Concierge"),
+            _build_sidebar_nav_item(3, ft.Icons.BAR_CHART_ROUNDED, "Insights"),
+            _build_sidebar_nav_item(4, ft.Icons.SETTINGS_ROUNDED, "Settings"),
+        ],
+    )
+
+    sidebar_add_label = ft.Text("Add Entry", size=13, weight=ft.FontWeight.W_700, color="#FFFFFF")
+    sidebar_add_btn = ft.Container(
+        border_radius=16,
+        padding=ft.Padding.symmetric(horizontal=14, vertical=12),
+        ink=True,
+        tooltip="Quick Add Expense",
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment.TOP_LEFT,
+            end=ft.Alignment.BOTTOM_RIGHT,
+            colors=["#3B82F6", "#7C3AED"],
+        ),
+        shadow=ft.BoxShadow(spread_radius=0, blur_radius=16, color=ft.Colors.with_opacity(0.35, "#6366F1"), offset=ft.Offset(0, 4)),
+        on_click=lambda e: _navigate_to_add("EXPENSE"),
+        content=ft.Row(
+            alignment=ft.MainAxisAlignment.CENTER,
+            spacing=8,
+            controls=[
+                ft.Icon(ft.Icons.ADD_ROUNDED, size=18, color="#FFFFFF"),
+                sidebar_add_label,
+            ],
+        ),
+    )
+
+    sidebar_panel = ft.Container(
+        width=236 if _is_full_sidebar() else 82,
+        bgcolor=active_colors["glass_rail"],
+        blur=SPATIAL_BLUR,
+        border=ft.Border.all(1, active_colors["glass_border"]),
+        border_radius=24,
+        margin=ft.Margin.only(left=14, top=14, bottom=14),
+        padding=ft.Padding.symmetric(horizontal=12, vertical=16),
+        shadow=ft.BoxShadow(spread_radius=0, blur_radius=26, color=active_colors["spatial_shadow"], offset=ft.Offset(0, 8)),
+        animate=SPATIAL_ANIMATION,
+        visible=_is_desktop(),
+        content=ft.Column(
+            spacing=18,
+            expand=True,
+            controls=[
+                sidebar_header,
+                ft.Divider(height=1, color=active_colors["glass_border_subtle"]),
+                sidebar_nav_col,
+                sidebar_add_btn,
+            ],
+        ),
+    )
+
+    # 7. Universal Single Status Bar (Date + Live Time + Live Chip + Smooth Liquid Theme Toggle)
     status_day_date_text = ft.Text(
         clock_service.format_day_and_date(),
-        size=11,
+        size=12,
         weight=ft.FontWeight.W_600,
         color=active_colors["on_surface_variant"],
     )
     status_time_text = ft.Text(
         clock_service.get_time_formatted(),
-        size=11,
+        size=12,
         weight=ft.FontWeight.W_800,
         color=active_colors["primary"],
     )
     status_live_chip = ft.Container(
-        bgcolor="#10B9811A",
-        border=ft.Border.all(1, "#10B98144"),
-        border_radius=8,
-        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+        bgcolor=ft.Colors.with_opacity(0.14, "#10B981"),
+        border=ft.Border.all(1, ft.Colors.with_opacity(0.35, "#10B981")),
+        border_radius=10,
+        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
         content=ft.Row(
-            spacing=4,
+            spacing=5,
             tight=True,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
-                ft.Container(width=5, height=5, border_radius=2.5, bgcolor="#10B981"),
+                ft.Container(width=6, height=6, border_radius=3, bgcolor="#10B981"),
                 ft.Text("LIVE", size=9, weight=ft.FontWeight.W_800, color="#10B981"),
             ],
         ),
     )
+    liquid_toggle = LiquidThemeToggle(page=page, compact=True)
+
     universal_status_bar = ft.Container(
-        bgcolor=active_colors["surface_card"],
-        border=ft.Border.only(bottom=ft.BorderSide(1, active_colors["outline_variant"])),
-        padding=ft.Padding.symmetric(horizontal=16, vertical=5),
-        animate=ft.Animation(240, ft.AnimationCurve.EASE_IN_OUT),
+        bgcolor=active_colors["glass_card"],
+        blur=SPATIAL_BLUR,
+        border=ft.Border.only(bottom=ft.BorderSide(1, active_colors["glass_border_subtle"])),
+        padding=ft.Padding.symmetric(horizontal=18, vertical=8),
+        animate=SPATIAL_ANIMATION,
         content=ft.Row(
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
                 ft.Row(
-                    spacing=5,
+                    spacing=14,
                     tight=True,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[
-                        ft.Icon(ft.Icons.CALENDAR_MONTH, size=13, color=active_colors["primary"]),
-                        status_day_date_text,
+                        ft.Row(
+                            spacing=6,
+                            tight=True,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Icon(ft.Icons.CALENDAR_MONTH_ROUNDED, size=14, color=active_colors["primary"]),
+                                status_day_date_text,
+                            ],
+                        ),
+                        ft.Row(
+                            spacing=6,
+                            tight=True,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            controls=[
+                                ft.Icon(ft.Icons.SCHEDULE_ROUNDED, size=14, color=active_colors["primary"]),
+                                status_time_text,
+                            ],
+                        ),
+                        status_live_chip,
                     ],
                 ),
-                ft.Row(
-                    spacing=5,
-                    tight=True,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    controls=[
-                        ft.Icon(ft.Icons.SCHEDULE, size=13, color=active_colors["primary"]),
-                        status_time_text,
-                    ],
-                ),
-                status_live_chip,
+                liquid_toggle,
             ],
         ),
     )
@@ -331,10 +451,94 @@ def main(page: ft.Page) -> None:
             stitch_dock,
         ],
     )
-    app_container.content = app_layout
 
-    # 6. Navigation State & Helpers
-    current_tab = [0]
+    # 8. Full-Website Workspace Container & Spatial Background Stack
+    app_container = ft.Container(
+        content=app_layout,
+        expand=True,
+        alignment=ft.Alignment.TOP_CENTER,
+        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+        animate=SPATIAL_ANIMATION,
+    )
+
+    workspace_row = ft.Row(
+        spacing=0,
+        expand=True,
+        vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+        controls=[
+            sidebar_panel,
+            app_container,
+        ],
+    )
+
+    bg_photo_layer = ft.Container(
+        expand=True,
+        image=ft.DecorationImage(
+            src="bg_spatial.jpg",
+            fit=ft.BoxFit.COVER,
+        ),
+    )
+
+    scrim_layer = ft.Container(
+        expand=True,
+        blur=SPATIAL_SCRIM_BLUR,
+        gradient=ft.LinearGradient(
+            begin=ft.Alignment.TOP_LEFT,
+            end=ft.Alignment.BOTTOM_RIGHT,
+            colors=active_colors["scrim_colors"],
+        ),
+        animate=SPATIAL_ANIMATION,
+    )
+
+    shell_wrapper = ft.Container(
+        expand=True,
+        bgcolor=active_colors["background"],
+        animate=SPATIAL_ANIMATION,
+        content=ft.Stack(
+            expand=True,
+            controls=[
+                bg_photo_layer,
+                scrim_layer,
+                ft.SafeArea(content=workspace_row, expand=True),
+            ],
+        ),
+    )
+
+    def _apply_shell_frame(colors: dict) -> None:
+        desktop = _is_desktop()
+        sidebar_panel.visible = desktop and (app_container.content is app_layout)
+        stitch_dock.visible = not desktop
+
+        app_container.bgcolor = colors["glass_shell"]
+        app_container.blur = ft.Blur(16, 16)
+        app_container.border_radius = 24 if desktop else 0
+        app_container.border = ft.Border.all(1, colors["glass_border"]) if desktop else None
+        app_container.margin = ft.Margin.all(14) if desktop else 0
+        app_container.shadow = (
+            ft.BoxShadow(spread_radius=0, blur_radius=28, color=colors["spatial_shadow"], offset=ft.Offset(0, 10))
+            if desktop
+            else None
+        )
+        scrim_layer.gradient = ft.LinearGradient(
+            begin=ft.Alignment.TOP_LEFT,
+            end=ft.Alignment.BOTTOM_RIGHT,
+            colors=colors["scrim_colors"],
+        )
+        shell_wrapper.bgcolor = colors["background"]
+
+    _apply_shell_frame(active_colors)
+
+    def _on_page_resize(e):
+        _apply_shell_frame(theme_manager.get_colors())
+        _update_nav_ui()
+        try:
+            shell_wrapper.update()
+        except Exception:
+            pass
+
+    page.on_resize = _on_page_resize
+
+    # 9. View Navigation State & Helpers
     current_nav_state = {"view": "tab", "txn": None, "type": "EXPENSE"}
     welcome_view_ref: list[Optional[WelcomeView]] = [None]
     stale_tabs: set[int] = set()
@@ -384,7 +588,7 @@ def main(page: ft.Page) -> None:
         current_tab[0] = index
         current_nav_state["view"] = "tab"
         current_nav_state["txn"] = None
-        _update_dock_ui()
+        _update_nav_ui()
         theme_tag = "d" if theme_manager.is_dark() else "l"
         if index in stale_tabs:
             ctrl = _rebuild_tab(index)
@@ -435,10 +639,11 @@ def main(page: ft.Page) -> None:
         welcome_view_ref[0] = welcome_view
         _set_content(welcome_view.build(), "welcome")
         app_container.content = content_area
+        _apply_shell_frame(theme_manager.get_colors())
         page.add(shell_wrapper)
         page.update()
 
-    # 7. Instantiate Views
+    # 10. Instantiate Views
     dashboard_view = DashboardView(
         navigate_to_add_txn=_navigate_to_add,
         navigate_to_edit_txn=_navigate_to_edit,
@@ -475,19 +680,21 @@ def main(page: ft.Page) -> None:
     assistant_control = assistant_view.build()
     personalization_control = personalization_view.build()
 
-    # 8. Smooth Lazy Theme Switching Listener
+    # 11. Smooth Liquid Theme Switching Listener
     def _on_app_theme_changed(is_dark: bool):
         c = theme_manager.get_colors()
         page.theme_mode = ft.ThemeMode.DARK if is_dark else ft.ThemeMode.LIGHT
         page.bgcolor = c["background"]
-        shell_wrapper.bgcolor = c["background"]
-        universal_status_bar.bgcolor = c["surface_card"]
-        universal_status_bar.border = ft.Border.only(bottom=ft.BorderSide(1, c["outline_variant"]))
+        _apply_shell_frame(c)
+        universal_status_bar.bgcolor = c["glass_card"]
+        universal_status_bar.border = ft.Border.only(bottom=ft.BorderSide(1, c["glass_border_subtle"]))
         status_day_date_text.color = c["on_surface_variant"]
         status_time_text.color = c["primary"]
-        _update_dock_ui()
+        sidebar_brand_text_col.controls[0].color = c["on_surface"]
+        sidebar_brand_text_col.controls[1].color = c["primary"]
+        liquid_toggle.sync(is_dark)
+        _update_nav_ui()
 
-        # Defer rebuilding hidden tabs until visited for an instant, lag-free toggle
         stale_tabs.update({0, 1, 2, 3, 4})
         theme_tag = "d" if is_dark else "l"
 
@@ -508,14 +715,15 @@ def main(page: ft.Page) -> None:
 
     theme_manager.register_listener(_on_app_theme_changed)
 
-    # 9. App Router: Onboarding vs Main Application
+    # 12. App Router: Onboarding vs Main Application
     def _start_main_app() -> None:
         page.clean()
         theme_tag = "d" if theme_manager.is_dark() else "l"
         _set_content(dashboard_control, f"tab_0_{theme_tag}")
         dashboard_view.refresh()
         app_container.content = app_layout
-        _update_dock_ui()
+        _apply_shell_frame(theme_manager.get_colors())
+        _update_nav_ui()
         page.add(shell_wrapper)
         page.update()
 
@@ -525,6 +733,7 @@ def main(page: ft.Page) -> None:
         welcome_view_ref[0] = welcome_view
         _set_content(welcome_view.build(), "welcome_init")
         app_container.content = content_area
+        _apply_shell_frame(theme_manager.get_colors())
         page.add(shell_wrapper)
         page.update()
     else:
@@ -532,10 +741,10 @@ def main(page: ft.Page) -> None:
 
 
 if __name__ == "__main__":
-    is_web = "--web" in sys.argv or "-w" in sys.argv or os.environ.get("LEAKSEE_WEB") == "1" or os.environ.get("SPENDORA_WEB") == "1"
-    if is_web:
-        port = int(os.environ.get("PORT", 8550))
-        print(f"🚀 Launching LEAKSEE on Web browser at http://localhost:{port}")
-        ft.run(main, view=ft.AppView.WEB_BROWSER, port=port)
-    else:
-        ft.run(main)
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", 8550))
+    headless = "--headless" in sys.argv or "--server" in sys.argv or os.environ.get("LEAKSEE_HEADLESS") == "1"
+    if headless:
+        os.environ["FLET_FORCE_WEB_SERVER"] = "1"
+    print(f"🚀 Launching LEAKSEE Spatial Web App at http://{host}:{port}")
+    ft.run(main, view=ft.AppView.WEB_BROWSER, host=host, port=port, assets_dir="assets")

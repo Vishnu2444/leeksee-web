@@ -1,129 +1,103 @@
-@"
-# 💰 Spendora
+# Leaksee Web
 
-> AI-assisted personal expense tracker built with Python and Flet.
+> Privacy-first, AI-assisted personal expense tracker built with Python and Flet Web.
 
 **Created and maintained by VISHNU A**
 
-[![Tests](https://img.shields.io/badge/tests-211%20passed-brightgreen)](#testing)
 [![Python](https://img.shields.io/badge/python-3.12-blue)](https://www.python.org/)
-[![Framework](https://img.shields.io/badge/framework-Flet-purple)](https://flet.dev/)
-[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Desktop-teal)](#android)
+[![Framework](https://img.shields.io/badge/framework-Flet%20Web-purple)](https://flet.dev/)
+[![Platform](https://img.shields.io/badge/platform-Web-teal)](#running-the-web-app)
 
-Spendora is a personal finance application focused on expense tracking, financial
-analytics, privacy, and AI-assisted organization.
-
----
-
-## 👨‍💻 Creator
-
-**VISHNU A**
-
-BE Computer Science & Engineering | 2026
-
-GitHub: https://github.com/vishnu2444
-
-Spendora is independently developed and maintained by VISHNU A.
+Leaksee is a responsive personal finance web application focused on expense tracking, deterministic financial analytics, local SQLite privacy, and optional AI-assisted insights.
 
 ---
 
-## ✨ Features
+## Features
 
-### 📊 Dashboard
-
-- Current financial position
+### Dashboard
+- Real-time financial position & balance card
 - Income and expense summaries
-- Gain/loss information
-- Recent transaction history
-- Quick transaction entry
+- Category spending & income breakdowns
+- Recent transaction history and quick entry
 
-### 💳 Transaction Management
-
+### Transaction Management
 - Income and expense tracking
 - Custom categories and subcategories
 - Transaction editing and deletion
-- Search and filtering
-- Date-based transaction handling
+- Search and date/type/category filtering
 
-### 📈 Financial Analytics
-
+### Financial Analytics
 - Custom date-range analysis
 - Monthly and yearly views
-- Gain/loss calculations
-- Spending distribution
-- Category-level analysis
-- Period comparisons
-- Spending insights
+- Net gain/loss calculations & simulator
+- Category distribution charts & spending insights
+- CSV and Audit PDF ledger exports with browser download
 
-### 🎨 Personalization
+### Personalization
+- User profile & profession-based onboarding
+- Custom categories, subcategories, colors, and icons
+- Multi-currency formatting (`INR`, `USD`, `EUR`, `GBP`)
+- Dynamic Light / Dark / System theme switching
 
-- User profile
-- Profession-based personalization
-- Custom categories
-- Custom subcategories
-- Category colors and icons
-- Financial baseline settings
-- Multi-currency formatting
-
-### 🤖 AI Assistance
-
-Spendora can optionally use Google Gemini for AI-assisted functionality such as:
-
+### AI Assistance
+Leaksee can optionally use Google Gemini for AI-assisted functionality such as:
 - Transaction category suggestions
-- Financial questions
-- Context-aware financial assistance
-- Expense-related insights
-
-AI suggestions are presented for user review rather than silently modifying
-financial records.
+- Context-aware financial Q&A and affordability checks
+- Natural language transaction previews requiring explicit confirmation before saving
 
 ---
 
-## 🏗️ Architecture
-
-Spendora is built around a Python application architecture with Flet for the
-user interface.
+## Architecture
 
 ```text
-Spendora
-│
-├── main.py
-│
+leaksee-web/
+├── main.py                  # Flet Web application entry point & responsive shell
 ├── config/
-│   ├── settings.py
-│   └── theme_manager.py
-│
+│   ├── settings.py          # App constants, currencies, and environment settings
+│   └── theme_manager.py     # Dynamic Light/Dark theme state & palette tokens
 ├── database/
-│   ├── database.py
-│   ├── models.py
-│   └── repositories/
-│
-├── services/
-│   ├── transaction_service.py
-│   ├── calculation_service.py
-│   ├── analytics_service.py
-│   ├── category_service.py
-│   ├── profile_service.py
-│   └── ai_service.py
-│
-├── components/
-│
-├── screens/
-│   ├── onboarding/
-│   ├── dashboard/
-│   ├── transactions/
-│   ├── analytics/
-│   ├── personalization/
-│   └── assistant/
-│
-├── utils/
-│
-├── tests/
-│
-├── assets/
-│
-├── docs/
-│
-├── pyproject.toml
-├── requirements.txt
-└── requirements-dev.txt
+│   ├── database.py          # SQLAlchemy SQLite engine & auto-migrations
+│   ├── models.py            # ORM models
+│   └── repositories/        # Data access repositories
+├── services/                # Business logic, analytics, calculations & AI service
+├── components/              # Reusable Flet UI components
+├── screens/                 # Web views (onboarding, dashboard, transactions, analytics, assistant, settings)
+├── utils/                   # Storage, validation, formatting, PDF export, Flet compat
+├── assets/                  # Web app icon & favicon
+├── tests/                   # Pytest test suite
+├── pyproject.toml           # Flet web app & dependency configuration
+├── requirements.txt         # Production dependencies
+└── requirements-dev.txt     # Development & test dependencies
+```
+
+---
+
+## Running the Web App
+
+1. Install dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+2. Optional: copy `.env.example` to `.env` and set `GEMINI_API_KEY` if you want cloud AI assistance.
+3. Start the web application:
+   ```bash
+   python main.py
+   ```
+   Or run with Flet hot reload:
+   ```bash
+   flet run --web main.py
+   ```
+   For headless server mode (without auto-opening a browser tab):
+   ```bash
+   python main.py --headless
+   ```
+   You can configure `HOST` (default `127.0.0.1`) and `PORT` (default `8550`) via environment variables.
+
+---
+
+## Testing
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```

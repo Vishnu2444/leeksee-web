@@ -64,7 +64,7 @@ from config.settings import (
     DEFAULT_CURRENCY,
     DATABASE_PATH,
 )
-from config.theme_manager import ThemeMode, theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, ThemeMode, theme_manager
 from database.models import Category, TransactionType, User
 from services.calculation_service import CalculationService
 from services.category_service import CategoryService
@@ -965,7 +965,7 @@ class PersonalizationView:
                     )
                 except Exception as ex:
                     logger.warning("Could not launch directory picker: %s", ex)
-                    self._show_snackbar("Browse dialog unavailable. Please type or paste folder path.", COLOR_PRIMARY)
+                    self._show_snackbar("Folder browser unavailable in web mode; choose a preset or enter a server path.", COLOR_PRIMARY)
 
         def _save(ev):
             target = (path_input.value or "").strip()
@@ -1201,6 +1201,31 @@ class PersonalizationView:
         dialog.open = True
         self._page.update()
 
+    def _launch_browser_download(self, filename: str, data_bytes: bytes, ext: str) -> None:
+        if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
+            return
+
+        async def _save_async():
+            try:
+                picker = ft.FilePicker()
+                if hasattr(self._page, "services") and picker not in self._page.services:
+                    self._page.services.append(picker)
+                    self._page.update()
+                await picker.save_file(
+                    dialog_title=f"Download {ext.upper()}",
+                    file_name=filename,
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=[ext],
+                    src_bytes=data_bytes,
+                )
+            except Exception as ex:
+                logger.warning("Browser download trigger skipped/failed: %s", ex)
+
+        try:
+            self._page.run_task(_save_async)
+        except Exception as ex:
+            logger.warning("Could not schedule browser download task: %s", ex)
+
     def _export_ledger_csv(self) -> str:
         """Exports itemized transactions to CSV in configured download directory."""
         try:
@@ -1253,7 +1278,10 @@ class PersonalizationView:
                 ])
                 writer.writerows(rows)
 
+            with open(csv_path, "rb") as f:
+                csv_bytes = f.read()
             self._show_snackbar(f"Exported {len(rows)} entries to {csv_path}!", COLOR_EMERALD_ACCENT)
+            self._launch_browser_download(os.path.basename(csv_path), csv_bytes, "csv")
             return csv_path
         except Exception as ex:
             logger.error("Failed to export CSV: %s", ex, exc_info=True)
@@ -1300,10 +1328,12 @@ class PersonalizationView:
             lines.append("============================================================")
             lines.append("End of Audit Report — Verified by Leaksee Offline Engine")
 
+            report_body = "\n".join(lines)
             with open(report_path, mode="w", encoding="utf-8") as f:
-                f.write("\n".join(lines))
+                f.write(report_body)
 
             self._show_snackbar(f"Audit report saved to: {report_path}!", COLOR_EMERALD_ACCENT)
+            self._launch_browser_download(os.path.basename(report_path), report_body.encode("utf-8"), "txt")
             return report_path
         except Exception as ex:
             logger.error("Failed to generate audit report: %s", ex, exc_info=True)
@@ -1319,7 +1349,10 @@ class PersonalizationView:
             backup_path = os.path.abspath(os.path.join(export_dir, f"leaksee_backup_{date_str}.db"))
             if DATABASE_PATH.exists():
                 shutil.copy2(DATABASE_PATH, backup_path)
+                with open(backup_path, "rb") as f:
+                    db_bytes = f.read()
                 self._show_snackbar(f"Database backed up to {backup_path}!", COLOR_EMERALD_ACCENT)
+                self._launch_browser_download(os.path.basename(backup_path), db_bytes, "db")
                 return backup_path
             else:
                 self._show_snackbar("Database file is initialized in-memory or empty.", COLOR_PRIMARY)
@@ -1360,18 +1393,23 @@ class PersonalizationView:
         self._page.update()
 
     def build(self) -> ft.Control:
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
+        input_bg = c["glass_pill"]
+        primary_col = c["primary"]
+        secondary_col = c["secondary"]
 
-        # Top App Bar
+        # Top App Bar (clean single-line Spatial Glass header; liquid toggle lives in top bar)
         top_bar = ft.Container(
             bgcolor=card_bg,
-            border=ft.Border.only(bottom=ft.BorderSide(1, border_col)),
-            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.only(bottom=ft.BorderSide(1, c["glass_border_subtle"])),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=10),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1386,46 +1424,28 @@ class PersonalizationView:
                                 tooltip="Back to Dashboard",
                                 on_click=lambda e: self._switch_to_tab(0) if self._switch_to_tab else None,
                             ),
-                            ft.Column(
-                                spacing=2,
+                            ft.Row(
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
                                 controls=[
-                                    ft.Row(
-                                        spacing=6,
-                                        controls=[
-                                            ft.Text("Settings", size=18, weight=ft.FontWeight.W_800, color=text_col),
-                                            ft.Container(
-                                                bgcolor=f"{COLOR_PRIMARY}25",
-                                                border=ft.Border.all(1, f"{COLOR_PRIMARY}50"),
-                                                border_radius=10,
-                                                padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                                                content=ft.Text("PRO", size=10, weight=ft.FontWeight.W_800, color=COLOR_PRIMARY),
-                                            ),
-                                        ],
-                                    ),
-                                    ft.Row(
-                                        spacing=4,
-                                        controls=[
-                                            ft.Text("LEAKSEE Pro", size=11, color=sub_col),
-                                            ft.Text("•", size=11, color=border_col),
-                                            self._live_time_text,
-                                        ],
+                                    ft.Text("Settings", size=18, weight=ft.FontWeight.W_800, color=text_col),
+                                    ft.Container(
+                                        bgcolor=ft.Colors.with_opacity(0.18, primary_col),
+                                        border=ft.Border.all(1, ft.Colors.with_opacity(0.4, primary_col)),
+                                        border_radius=10,
+                                        padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+                                        content=ft.Text("PRO", size=10, weight=ft.FontWeight.W_800, color=primary_col),
                                     ),
                                 ],
                             ),
                         ],
                     ),
-                    ft.Row(
-                        spacing=4,
-                        controls=[
-                            self._theme_icon,
-                            ft.IconButton(
-                                icon=ft.Icons.NOTIFICATIONS_OUTLINED,
-                                icon_color=sub_col,
-                                icon_size=20,
-                                tooltip="Notifications & Activity",
-                                on_click=self._open_notifications_sheet,
-                            ),
-                        ],
+                    ft.IconButton(
+                        icon=ft.Icons.NOTIFICATIONS_OUTLINED,
+                        icon_color=text_col,
+                        icon_size=20,
+                        tooltip="Notifications & Activity",
+                        on_click=self._open_notifications_sheet,
                     ),
                 ],
             ),
@@ -1434,10 +1454,12 @@ class PersonalizationView:
         # 1. User Profile Card
         profile_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.all(18),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=14,
                 controls=[
@@ -1482,10 +1504,10 @@ class PersonalizationView:
                                                 controls=[
                                                     self._name_text,
                                                     ft.Container(
-                                                        bgcolor=f"{COLOR_SECONDARY}33",
+                                                        bgcolor=ft.Colors.with_opacity(0.20, secondary_col),
                                                         border_radius=8,
                                                         padding=ft.Padding.symmetric(horizontal=6, vertical=2),
-                                                        content=ft.Text("PRO MEMBER", size=9, weight=ft.FontWeight.W_800, color=COLOR_SECONDARY),
+                                                        content=ft.Text("PRO MEMBER", size=9, weight=ft.FontWeight.W_800, color=secondary_col),
                                                     ),
                                                 ],
                                             ),
@@ -1497,7 +1519,7 @@ class PersonalizationView:
                             ),
                             ft.IconButton(
                                 icon=ft.Icons.EDIT,
-                                icon_color=COLOR_PRIMARY,
+                                icon_color=primary_col,
                                 bgcolor=input_bg,
                                 icon_size=18,
                                 tooltip="Edit Profile",
@@ -1525,9 +1547,9 @@ class PersonalizationView:
                                             width=32,
                                             height=32,
                                             border_radius=8,
-                                            bgcolor=f"{COLOR_PRIMARY}18",
+                                            bgcolor=ft.Colors.with_opacity(0.18, primary_col),
                                             alignment=ft.Alignment.CENTER,
-                                            content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET, color=COLOR_PRIMARY, size=16),
+                                            content=ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET, color=primary_col, size=16),
                                         ),
                                         ft.Column(
                                             spacing=1,
@@ -1547,7 +1569,7 @@ class PersonalizationView:
                                 padding=ft.Padding.all(10),
                                 ink=True,
                                 tooltip="Active tracking period",
-                                on_click=lambda e: self._show_snackbar(f"Tracking financial records since {self._tracked_since_text.value}.", COLOR_PRIMARY),
+                                on_click=lambda e: self._show_snackbar(f"Tracking financial records since {self._tracked_since_text.value}.", primary_col),
                                 content=ft.Row(
                                     spacing=8,
                                     controls=[
@@ -1555,9 +1577,9 @@ class PersonalizationView:
                                             width=32,
                                             height=32,
                                             border_radius=8,
-                                            bgcolor=f"{COLOR_SECONDARY}18",
+                                            bgcolor=ft.Colors.with_opacity(0.18, secondary_col),
                                             alignment=ft.Alignment.CENTER,
-                                            content=ft.Icon(ft.Icons.CALENDAR_MONTH, color=COLOR_SECONDARY, size=16),
+                                            content=ft.Icon(ft.Icons.CALENDAR_MONTH, color=secondary_col, size=16),
                                         ),
                                         ft.Column(
                                             spacing=1,
@@ -1642,10 +1664,12 @@ class PersonalizationView:
 
         ai_automation_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.all(18),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=4,
                 controls=[
@@ -1655,19 +1679,19 @@ class PersonalizationView:
                             ft.Row(
                                 spacing=6,
                                 controls=[
-                                    ft.Container(width=8, height=8, border_radius=4, bgcolor=COLOR_PRIMARY),
+                                    ft.Container(width=8, height=8, border_radius=4, bgcolor=primary_col),
                                     ft.Text("AI & Automation", size=15, weight=ft.FontWeight.W_700, color=text_col),
                                 ],
                             ),
-                            ft.Text("ACTIVE", size=10, weight=ft.FontWeight.W_800, color=COLOR_PRIMARY),
+                            ft.Text("ACTIVE", size=10, weight=ft.FontWeight.W_800, color=primary_col),
                         ],
                     ),
-                    ft.Divider(color=border_col, height=12),
+                    ft.Divider(color=c["glass_border_subtle"], height=12),
                     _switch_item_row(
                         "Smart Categorization",
                         "Auto-detect merchant & tax deductions",
                         ft.Icons.CATEGORY,
-                        COLOR_SECONDARY,
+                        secondary_col,
                         self._smart_cat_switch,
                     ),
                     _privacy_row(),
@@ -1677,7 +1701,7 @@ class PersonalizationView:
 
         # 3. Preferences & Region Card
         def _pref_nav_row(title: str, subtitle: Union[ft.Control, str], value_control: Union[ft.Control, str], icon: str, on_tap=None) -> ft.Container:
-            val_ctrl = value_control if isinstance(value_control, ft.Control) else ft.Text(str(value_control), size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
+            val_ctrl = value_control if isinstance(value_control, ft.Control) else ft.Text(str(value_control), size=11, weight=ft.FontWeight.W_700, color=primary_col)
             sub_ctrl = subtitle if isinstance(subtitle, ft.Control) else ft.Text(str(subtitle), size=11, color=sub_col)
             return ft.Container(
                 padding=ft.Padding.symmetric(vertical=8),
@@ -1725,17 +1749,19 @@ class PersonalizationView:
 
         pref_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.all(18),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=4,
                 controls=[
                     ft.Text("Preferences & Region", size=15, weight=ft.FontWeight.W_700, color=text_col),
-                    ft.Divider(color=border_col, height=12),
+                    ft.Divider(color=c["glass_border_subtle"], height=12),
                     _pref_nav_row("Primary Currency", "Tap to change active currency", self._currency_text, ft.Icons.CURRENCY_RUPEE, on_tap=self._open_currency_dialog),
-                    _pref_nav_row("Categories & Subcategories", "Create new categories & manage labels", ft.Text("Manage", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY), ft.Icons.CATEGORY, on_tap=self._open_category_management),
+                    _pref_nav_row("Categories & Subcategories", "Create new categories & manage labels", ft.Text("Manage", size=11, weight=ft.FontWeight.W_700, color=primary_col), ft.Icons.CATEGORY, on_tap=self._open_category_management),
                     _pref_nav_row("Financial Month Cycle", self._cycle_subtitle_text, self._cycle_text, ft.Icons.EVENT_REPEAT, on_tap=self._open_cycle_dialog),
                     _pref_nav_row("Daily Expense Check", self._daily_check_subtitle_text, self._daily_check_text, ft.Icons.SCHEDULE, on_tap=self._open_daily_check_dialog),
                 ],
@@ -1745,15 +1771,17 @@ class PersonalizationView:
         # 4. Security & Cloud Ledger Card
         security_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.all(18),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=4,
                 controls=[
                     ft.Text("Security & Cloud Ledger", size=15, weight=ft.FontWeight.W_700, color=text_col),
-                    ft.Divider(color=border_col, height=12),
+                    ft.Divider(color=c["glass_border_subtle"], height=12),
                     # Biometric Switch Row
                     ft.Container(
                         padding=ft.Padding.symmetric(vertical=8),
@@ -1767,9 +1795,9 @@ class PersonalizationView:
                                             width=38,
                                             height=38,
                                             border_radius=12,
-                                            bgcolor=f"{COLOR_PRIMARY}18",
+                                            bgcolor=ft.Colors.with_opacity(0.18, primary_col),
                                             alignment=ft.Alignment.CENTER,
-                                            content=ft.Icon(ft.Icons.FINGERPRINT, color=COLOR_PRIMARY, size=18),
+                                            content=ft.Icon(ft.Icons.FINGERPRINT, color=primary_col, size=18),
                                         ),
                                         ft.Column(
                                             spacing=2,
@@ -1797,9 +1825,9 @@ class PersonalizationView:
                                             width=38,
                                             height=38,
                                             border_radius=12,
-                                            bgcolor=f"{COLOR_SECONDARY}18",
+                                            bgcolor=ft.Colors.with_opacity(0.18, secondary_col),
                                             alignment=ft.Alignment.CENTER,
-                                            content=ft.Icon(ft.Icons.CLOUD_SYNC, color=COLOR_SECONDARY, size=18),
+                                            content=ft.Icon(ft.Icons.CLOUD_SYNC, color=secondary_col, size=18),
                                         ),
                                         ft.Column(
                                             spacing=2,
@@ -1813,7 +1841,7 @@ class PersonalizationView:
                                 ft.ElevatedButton(
                                     "Sync",
                                     bgcolor=input_bg,
-                                    color=COLOR_PRIMARY,
+                                    color=primary_col,
                                     height=32,
                                     border_radius=14,
                                     on_click=self._on_cloud_sync_click,
@@ -1899,10 +1927,12 @@ class PersonalizationView:
         self._update_theme_buttons()
         theme_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=24,
-            padding=ft.Padding.all(18),
-            shadow=ft.BoxShadow(spread_radius=1, blur_radius=16, color="#00000033" if is_dark else "#0D132208", offset=ft.Offset(0, 4)),
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=10,
                 controls=[
@@ -1921,9 +1951,11 @@ class PersonalizationView:
         # 6. Account Actions
         help_btn = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
             border_radius=16,
             padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+            animate=SPATIAL_ANIMATION,
             ink=True,
             on_click=lambda e: self._switch_to_tab(2) if self._switch_to_tab else None,
             content=ft.Row(
@@ -1932,7 +1964,7 @@ class PersonalizationView:
                     ft.Row(
                         spacing=12,
                         controls=[
-                            ft.Icon(ft.Icons.HELP_CENTER, color=COLOR_PRIMARY, size=20),
+                            ft.Icon(ft.Icons.HELP_CENTER, color=primary_col, size=20),
                             ft.Text("Help & AI Financial Concierge", size=14, weight=ft.FontWeight.W_600, color=text_col),
                         ],
                     ),
@@ -1942,10 +1974,12 @@ class PersonalizationView:
         )
 
         logout_btn = ft.Container(
-            bgcolor=f"{COLOR_ERROR}18",
-            border=ft.Border.all(1, f"{COLOR_ERROR}44"),
+            bgcolor=ft.Colors.with_opacity(0.14, COLOR_ERROR),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.38, COLOR_ERROR)),
             border_radius=16,
             padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+            animate=SPATIAL_ANIMATION,
             alignment=ft.Alignment.CENTER,
             ink=True,
             on_click=self._open_logout_dialog,
@@ -1953,8 +1987,8 @@ class PersonalizationView:
                 alignment=ft.MainAxisAlignment.CENTER,
                 spacing=8,
                 controls=[
-                    ft.Icon(ft.Icons.LOGOUT, color=COLOR_ERROR, size=18),
-                    ft.Text("Log Out from LEAKSEE", size=14, weight=ft.FontWeight.W_700, color=COLOR_ERROR),
+                    ft.Icon(ft.Icons.LOGOUT, color=c["tertiary"], size=18),
+                    ft.Text("Log Out from LEAKSEE", size=14, weight=ft.FontWeight.W_700, color=c["tertiary"]),
                 ],
             ),
         )
@@ -1962,16 +1996,28 @@ class PersonalizationView:
         scroll_content = ft.ListView(
             expand=True,
             spacing=16,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
-                profile_card,
-                ai_automation_card,
-                pref_card,
-                security_card,
+                ft.ResponsiveRow(
+                    spacing=16,
+                    run_spacing=16,
+                    controls=[
+                        ft.Container(col={"xs": 12, "lg": 6}, content=profile_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=ai_automation_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=pref_card),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=security_card),
+                    ],
+                ),
                 theme_card,
-                help_btn,
-                logout_btn,
-                ft.Container(height=80),
+                ft.ResponsiveRow(
+                    spacing=16,
+                    run_spacing=16,
+                    controls=[
+                        ft.Container(col={"xs": 12, "lg": 6}, content=help_btn),
+                        ft.Container(col={"xs": 12, "lg": 6}, content=logout_btn),
+                    ],
+                ),
+                ft.Container(height=28),
             ],
         )
 
@@ -1989,17 +2035,28 @@ class PersonalizationView:
         try:
             self._user = self._profile_service.get_user()
             user_id = self._user.id if self._user else 1
-            is_dark = theme_manager.is_dark()
-            text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-            sub_col = "#94A3B8" if is_dark else COLOR_ON_SURFACE_VARIANT
+            c = theme_manager.get_colors()
+            is_dark = c["is_dark"]
+            text_col = c["on_surface"]
+            sub_col = c["on_surface_variant"]
+            primary_col = c["primary"]
 
             if hasattr(self, "_live_time_text") and self._live_time_text:
                 self._live_time_text.value = clock_service.format_short_status()
 
             self._name_text.color = text_col
             self._prof_text.color = sub_col
+            self._email_text.color = sub_col
             self._budget_text.color = text_col
             self._tracked_since_text.color = text_col
+            self._currency_text.color = primary_col
+            self._cycle_text.color = primary_col
+            self._cycle_subtitle_text.color = sub_col
+            self._daily_check_text.color = primary_col
+            self._daily_check_subtitle_text.color = sub_col
+            self._cloud_sync_time_text.color = sub_col
+            self._export_path_pill_text.color = primary_col
+            self._export_path_subtitle_text.color = sub_col
 
             if self._user:
                 self._name_text.value = self._user.name

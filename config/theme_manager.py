@@ -1,8 +1,8 @@
 """
-Spendora — Central Theme & Dark Mode Manager.
+Leaksee — Central Spatial UI Theme & Liquid Dark Mode Manager.
 
 Handles dynamic Light / Dark / System theme switching, state persistence,
-palette token resolution, and reactive listener callbacks across all views.
+spatial glassmorphism palette token resolution, and reactive listener callbacks.
 """
 
 from __future__ import annotations
@@ -37,22 +37,27 @@ from config.settings import (
 
 logger = logging.getLogger(__name__)
 
-# Dark Mode Palette Tokens (Matching Stitch intelligent_fintech specifications)
-COLOR_BACKGROUND_DARK = "#0F131D"
-COLOR_SURFACE_CARD_DARK = "#1C1F2A"
-COLOR_SURFACE_LOW_DARK = "#171B26"
-COLOR_SURFACE_CONTAINER_DARK = "#262A35"
-COLOR_SURFACE_HIGH_DARK = "#313540"
-COLOR_ON_SURFACE_DARK = "#DFE2F1"
-COLOR_ON_SURFACE_VARIANT_DARK = "#C7C4D7"
-COLOR_OUTLINE_DARK = "#908FA0"
-COLOR_OUTLINE_VARIANT_DARK = "#464554"
-COLOR_PRIMARY_DARK = "#C0C1FF"
-COLOR_PRIMARY_CONTAINER_DARK = "#8083FF"
+# Spatial Dark Mode Palette Tokens (high-contrast legible obsidian glass)
+COLOR_BACKGROUND_DARK = "#090E1A"
+COLOR_SURFACE_CARD_DARK = "#11192C"
+COLOR_SURFACE_LOW_DARK = "#0D1424"
+COLOR_SURFACE_CONTAINER_DARK = "#1B253E"
+COLOR_SURFACE_HIGH_DARK = "#243152"
+COLOR_ON_SURFACE_DARK = "#F8FAFC"
+COLOR_ON_SURFACE_VARIANT_DARK = "#CBD5E1"
+COLOR_OUTLINE_DARK = "#94A3B8"
+COLOR_OUTLINE_VARIANT_DARK = "#334155"
+COLOR_PRIMARY_DARK = "#93B4FF"
+COLOR_PRIMARY_CONTAINER_DARK = "#6384FF"
 COLOR_SECONDARY_DARK = "#4EDEA3"
 COLOR_SECONDARY_CONTAINER_DARK = "#00A572"
-COLOR_TERTIARY_DARK = "#FFB2B7"
-COLOR_TERTIARY_CONTAINER_DARK = "#FF516A"
+COLOR_TERTIARY_DARK = "#FDA4AF"
+COLOR_TERTIARY_CONTAINER_DARK = "#F43F5E"
+
+# Shared Spatial UI Motion & Blur Constants
+SPATIAL_BLUR = ft.Blur(22, 22)
+SPATIAL_SCRIM_BLUR = ft.Blur(10, 10)
+SPATIAL_ANIMATION = ft.Animation(420, ft.AnimationCurve.EASE_IN_OUT_CUBIC)
 
 
 class ThemeMode:
@@ -62,10 +67,10 @@ class ThemeMode:
 
 
 class ThemeManager:
-    """Singleton-style Theme Manager for reactive dark mode toggling."""
+    """Singleton-style Theme Manager for reactive liquid dark mode toggling."""
 
     def __init__(self) -> None:
-        self._mode: str = ThemeMode.DARK  # Default to Stitch Dark mode
+        self._mode: str = ThemeMode.DARK  # Default to Spatial Dark mode
         self._listeners: List[Callable] = []
         self._page: Optional[ft.Page] = None
 
@@ -180,7 +185,7 @@ class ThemeManager:
                 pass
 
     def get_colors(self) -> dict:
-        """Return active theme palette dictionary."""
+        """Return active Spatial UI theme palette dictionary using unambiguous Flet opacity strings."""
         dark = self.is_dark()
         return {
             "is_dark": dark,
@@ -197,6 +202,70 @@ class ThemeManager:
             "secondary": COLOR_SECONDARY_DARK if dark else COLOR_SECONDARY,
             "tertiary": COLOR_TERTIARY_DARK if dark else COLOR_TERTIARY_CONTAINER,
             "tertiary_container": COLOR_TERTIARY_CONTAINER_DARK if dark else COLOR_TERTIARY_CONTAINER,
+            # Spatial Glassmorphism Tokens (using ft.Colors.with_opacity so alpha is never misparsed)
+            "glass_shell": (
+                ft.Colors.with_opacity(0.62, "#090E1A")
+                if dark
+                else ft.Colors.with_opacity(0.42, "#EEF4FF")
+            ),
+            "glass_rail": (
+                ft.Colors.with_opacity(0.76, "#0F172A")
+                if dark
+                else ft.Colors.with_opacity(0.74, "#FFFFFF")
+            ),
+            "glass_card": (
+                ft.Colors.with_opacity(0.78, "#111A2E")
+                if dark
+                else ft.Colors.with_opacity(0.74, "#FFFFFF")
+            ),
+            "glass_card_elevated": (
+                ft.Colors.with_opacity(0.88, "#17223B")
+                if dark
+                else ft.Colors.with_opacity(0.88, "#FFFFFF")
+            ),
+            "glass_pill": (
+                ft.Colors.with_opacity(0.66, "#1E2942")
+                if dark
+                else ft.Colors.with_opacity(0.64, "#EDF2FF")
+            ),
+            "glass_border": (
+                ft.Colors.with_opacity(0.16, "#FFFFFF")
+                if dark
+                else ft.Colors.with_opacity(0.78, "#FFFFFF")
+            ),
+            "glass_border_subtle": (
+                ft.Colors.with_opacity(0.12, "#CBD5E1")
+                if dark
+                else ft.Colors.with_opacity(0.22, "#64748B")
+            ),
+            "glass_border_active": (
+                ft.Colors.with_opacity(0.45, "#93B4FF")
+                if dark
+                else ft.Colors.with_opacity(0.42, "#2A5BFF")
+            ),
+            "scrim_colors": (
+                [
+                    ft.Colors.with_opacity(0.74, "#060A13"),
+                    ft.Colors.with_opacity(0.62, "#0D1528"),
+                    ft.Colors.with_opacity(0.78, "#060A13"),
+                ]
+                if dark
+                else [
+                    ft.Colors.with_opacity(0.56, "#F1F5FF"),
+                    ft.Colors.with_opacity(0.44, "#E2ECFF"),
+                    ft.Colors.with_opacity(0.60, "#F8FAFF"),
+                ]
+            ),
+            "spatial_shadow": (
+                ft.Colors.with_opacity(0.38, "#000000")
+                if dark
+                else ft.Colors.with_opacity(0.10, "#0F172A")
+            ),
+            "spatial_glow": (
+                ft.Colors.with_opacity(0.24, "#6384FF")
+                if dark
+                else ft.Colors.with_opacity(0.16, "#2A5BFF")
+            ),
         }
 
 

@@ -1,8 +1,9 @@
-# Spendora — Production Dependencies
+# Leaksee Web Application — Production Dependencies
 # Python 3.12+
 
-# UI Framework (Flutter-backed)
+# Web UI Framework (Flet Web)
 flet>=1.0.0
+flet-web>=1.0.0
 flet-charts>=0.1.0
 
 # Database

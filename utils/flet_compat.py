@@ -135,3 +135,22 @@ if not hasattr(ft, "app") and hasattr(ft, "run"):
     ft.app = _compat_app
 
 
+# 4. FastAPI >= 0.160 compatibility for flet-web 1.0.3 (removed openapi_prefix kwarg)
+try:
+    import inspect
+    import fastapi
+
+    _orig_fastapi_init = fastapi.FastAPI.__init__
+    _fastapi_params = inspect.signature(_orig_fastapi_init).parameters
+    if "openapi_prefix" not in _fastapi_params and not getattr(_orig_fastapi_init, "_leaksee_patched", False):
+        def _compat_fastapi_init(self, *args, **kwargs):
+            kwargs.pop("openapi_prefix", None)
+            return _orig_fastapi_init(self, *args, **kwargs)
+
+        _compat_fastapi_init._leaksee_patched = True  # type: ignore[attr-defined]
+        fastapi.FastAPI.__init__ = _compat_fastapi_init  # type: ignore[method-assign]
+except Exception:
+    pass
+
+
+

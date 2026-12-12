@@ -41,7 +41,7 @@ from config.settings import (
     DEFAULT_CURRENCY,
     PROFESSIONS,
 )
-from config.theme_manager import theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
 from services.profile_service import ProfileService
 
 logger = logging.getLogger(__name__)
@@ -149,12 +149,6 @@ class WelcomeView:
     def _on_theme_changed(self, is_dark: bool) -> None:
         self._theme_icon.icon = ft.Icons.LIGHT_MODE if is_dark else ft.Icons.DARK_MODE
         self._theme_icon.icon_color = "#F8FAFC" if is_dark else COLOR_ON_SURFACE
-        if hasattr(self, "_main_container") and self._main_container:
-            self._main_container.bgcolor = "#090D16" if is_dark else COLOR_BACKGROUND
-            try:
-                self._main_container.update()
-            except Exception:
-                pass
         try:
             self._theme_icon.update()
         except Exception:
@@ -277,13 +271,25 @@ class WelcomeView:
             )
 
     def build(self) -> ft.Control:
+        c = theme_manager.get_colors()
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
+        input_bg = c["glass_pill"]
+        border_col = c["glass_border"]
+
+        for field in (self._name_field, self._age_field, self._income_field, self._city_field, self._custom_prof_field):
+            field.bgcolor = input_bg
+            field.border_color = border_col
+            field.focused_border_color = c["primary"]
+            field.text_style = ft.TextStyle(color=text_col, size=14, weight=ft.FontWeight.W_500)
+
         self._build_prof_chips()
         self._build_curr_chips()
 
         # Step Indicator Header
         step_pill = ft.Container(
-            bgcolor=COLOR_SURFACE_CARD,
-            border=ft.Border.all(1, COLOR_OUTLINE_VARIANT),
+            bgcolor=c["glass_pill"],
+            border=ft.Border.all(1, border_col),
             border_radius=20,
             padding=ft.Padding.symmetric(horizontal=12, vertical=6),
             content=ft.Row(
@@ -300,7 +306,7 @@ class WelcomeView:
                         "LEAKSEE · STEP 1 OF 2",
                         size=11,
                         weight=ft.FontWeight.W_700,
-                        color=COLOR_PRIMARY,
+                        color=c["primary"],
                     ),
                 ],
             ),
@@ -311,7 +317,6 @@ class WelcomeView:
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
             controls=[
                 step_pill,
-                self._theme_icon,
             ],
         )
 
@@ -341,7 +346,7 @@ class WelcomeView:
                             "Welcome to LEAKSEE",
                             size=22,
                             weight=ft.FontWeight.W_800,
-                            color=COLOR_ON_SURFACE,
+                            color=text_col,
                         ),
                         ft.Text("👋", size=22),
                     ],
@@ -349,7 +354,7 @@ class WelcomeView:
                 ft.Text(
                     "Let's set up your personalized ledger and Leaksee AI smart predictions.",
                     size=14,
-                    color=COLOR_ON_SURFACE_VARIANT,
+                    color=sub_col,
                 ),
             ],
         )
@@ -362,7 +367,7 @@ class WelcomeView:
                     expand=True,
                     spacing=6,
                     controls=[
-                        ft.Text("Age (optional)", size=13, weight=ft.FontWeight.W_600, color=COLOR_ON_SURFACE),
+                        ft.Text("Age (optional)", size=13, weight=ft.FontWeight.W_600, color=text_col),
                         self._age_field,
                     ],
                 ),
@@ -370,7 +375,7 @@ class WelcomeView:
                     expand=True,
                     spacing=6,
                     controls=[
-                        ft.Text("Monthly Income (opt)", size=13, weight=ft.FontWeight.W_600, color=COLOR_ON_SURFACE),
+                        ft.Text("Monthly Income (opt)", size=13, weight=ft.FontWeight.W_600, color=text_col),
                         self._income_field,
                     ],
                 ),
@@ -379,18 +384,18 @@ class WelcomeView:
 
         # Security Note
         security_note = ft.Container(
-            bgcolor=COLOR_SURFACE_CONTAINER,
-            border=ft.Border.all(1, COLOR_OUTLINE_VARIANT),
+            bgcolor=c["glass_pill"],
+            border=ft.Border.all(1, border_col),
             border_radius=16,
             padding=ft.Padding.all(12),
             content=ft.Row(
                 spacing=10,
                 controls=[
-                    ft.Icon(ft.Icons.LOCK, color=COLOR_PRIMARY_CONTAINER, size=18),
+                    ft.Icon(ft.Icons.LOCK, color=c["primary"], size=18),
                     ft.Text(
                         "Your financial data is encrypted with 256-bit AES protection and stored locally on your device.",
                         size=11,
-                        color=COLOR_ON_SURFACE_VARIANT,
+                        color=sub_col,
                         expand=True,
                     ),
                 ],
@@ -429,8 +434,8 @@ class WelcomeView:
                         ft.Row(
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             controls=[
-                                ft.Text("Full Name *", size=13, weight=ft.FontWeight.W_600, color=COLOR_ON_SURFACE),
-                                ft.Text("Verified", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY),
+                                ft.Text("Full Name *", size=13, weight=ft.FontWeight.W_600, color=text_col),
+                                ft.Text("Verified", size=11, weight=ft.FontWeight.W_700, color=c["primary"]),
                             ],
                         ),
                         self._name_field,
@@ -440,7 +445,7 @@ class WelcomeView:
                 ft.Column(
                     spacing=6,
                     controls=[
-                        ft.Text("Profession *", size=13, weight=ft.FontWeight.W_600, color=COLOR_ON_SURFACE),
+                        ft.Text("Profession *", size=13, weight=ft.FontWeight.W_600, color=text_col),
                         self._prof_chips_row,
                         self._custom_prof_container,
                     ],
@@ -451,7 +456,7 @@ class WelcomeView:
                 ft.Column(
                     spacing=6,
                     controls=[
-                        ft.Text("City / Location (optional)", size=13, weight=ft.FontWeight.W_600, color=COLOR_ON_SURFACE),
+                        ft.Text("City / Location (optional)", size=13, weight=ft.FontWeight.W_600, color=text_col),
                         self._city_field,
                     ],
                 ),
@@ -462,15 +467,15 @@ class WelcomeView:
                         ft.Row(
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             controls=[
-                                ft.Text("Primary Currency *", size=13, weight=ft.FontWeight.W_600, color=COLOR_ON_SURFACE),
-                                ft.Text("₹ INR AUTO-DETECTED", size=10, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY),
+                                ft.Text("Primary Currency *", size=13, weight=ft.FontWeight.W_600, color=text_col),
+                                ft.Text("₹ INR AUTO-DETECTED", size=10, weight=ft.FontWeight.W_700, color=c["primary"]),
                             ],
                         ),
                         self._curr_chips_row,
                         ft.Text(
                             "Default: Indian Rupee (₹). You can change this anytime later in Settings.",
                             size=11,
-                            color=COLOR_ON_SURFACE_VARIANT,
+                            color=sub_col,
                         ),
                     ],
                 ),
@@ -478,26 +483,48 @@ class WelcomeView:
                 self._error_text,
                 continue_btn,
                 ft.Row(alignment=ft.MainAxisAlignment.CENTER, controls=[skip_btn]),
-                ft.Container(height=20),
+                ft.Container(height=12),
             ],
+        )
+
+        spatial_card = ft.Container(
+            bgcolor=c["glass_card"],
+            blur=SPATIAL_BLUR,
+            border=ft.Border.all(1, border_col),
+            border_radius=28,
+            padding=ft.Padding.all(24),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(
+                spread_radius=0, blur_radius=28, color=c["spatial_shadow"], offset=ft.Offset(0, 10)
+            ),
+            content=ft.Column(
+                spacing=14,
+                controls=[
+                    header_row,
+                    progress_track,
+                    ft.Container(height=4),
+                    title_section,
+                    form_column,
+                ],
+            ),
         )
 
         scroll_view = ft.ListView(
             expand=True,
-            spacing=14,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            padding=ft.Padding.symmetric(horizontal=20, vertical=24),
             controls=[
-                header_row,
-                progress_track,
-                ft.Container(height=6),
-                title_section,
-                form_column,
+                ft.ResponsiveRow(
+                    alignment=ft.MainAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(col={"xs": 12, "md": 9, "lg": 7, "xl": 6}, content=spatial_card),
+                    ],
+                ),
             ],
         )
 
         self._main_container = ft.Container(
             expand=True,
-            bgcolor="#090D16" if theme_manager.is_dark() else COLOR_BACKGROUND,
+            bgcolor="transparent",
             content=scroll_view,
         )
         return self._main_container

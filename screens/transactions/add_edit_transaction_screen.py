@@ -39,7 +39,7 @@ from config.settings import (
     CURRENCY_SYMBOLS,
     DEFAULT_CURRENCY,
 )
-from config.theme_manager import theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
 from database.database import get_session
 from database.models import Category, Transaction, TransactionType
 from services.category_service import CategoryService
@@ -180,11 +180,11 @@ class AddEditTransactionView:
 
     def _set_type(self, txn_type: str) -> None:
         self._selected_type = txn_type
-        is_dark = theme_manager.is_dark()
-        active_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        inactive_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
-        active_txt = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        inactive_txt = "#94A3B8" if is_dark else COLOR_SECONDARY
+        c = theme_manager.get_colors()
+        active_bg = c["glass_card_elevated"]
+        inactive_bg = "transparent"
+        active_txt = c["on_surface"]
+        inactive_txt = c["on_surface_variant"]
         if txn_type == "EXPENSE":
             self._expense_pill.bgcolor = active_bg
             self._expense_pill.content.color = active_txt
@@ -278,9 +278,9 @@ class AddEditTransactionView:
         if self._selected_category_id != cat_id:
             self._selected_subcategory_id = None
         self._selected_category_id = cat_id
-        is_dark = theme_manager.is_dark()
-        unsel_bg = "#0F1726" if is_dark else COLOR_SURFACE_CARD
-        unsel_txt = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
+        c = theme_manager.get_colors()
+        unsel_bg = c["glass_pill"]
+        unsel_txt = c["on_surface"]
         for chip in self._category_chips_row.controls:
             is_sel = chip.data == cat_id
             chip.bgcolor = COLOR_PRIMARY_CONTAINER if is_sel else unsel_bg
@@ -294,11 +294,11 @@ class AddEditTransactionView:
     def _rebuild_subcategory_chips(self) -> None:
         """Rebuild subcategory chips for the currently selected category."""
         self._subcategory_chips_row.controls.clear()
-        is_dark = theme_manager.is_dark()
-        unsel_bg = "#0F1726" if is_dark else COLOR_SURFACE_CARD
-        unsel_txt = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        sub_col = "#94A3B8" if is_dark else COLOR_SECONDARY
+        c = theme_manager.get_colors()
+        unsel_bg = c["glass_pill"]
+        unsel_txt = c["on_surface"]
+        border_col = c["glass_border"]
+        sub_col = c["on_surface_variant"]
         cat = self._categories_by_id.get(self._selected_category_id) if self._selected_category_id else None
         active_subs = [
             s for s in (getattr(cat, "subcategories", None) or [])
@@ -359,9 +359,9 @@ class AddEditTransactionView:
 
     def _select_subcategory(self, sub_id: Optional[int]) -> None:
         self._selected_subcategory_id = sub_id
-        is_dark = theme_manager.is_dark()
-        unsel_bg = "#0F1726" if is_dark else COLOR_SURFACE_CARD
-        unsel_txt = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
+        c = theme_manager.get_colors()
+        unsel_bg = c["glass_pill"]
+        unsel_txt = c["on_surface"]
         for chip in self._subcategory_chips_row.controls:
             if not isinstance(chip, ft.Container):
                 continue
@@ -378,35 +378,45 @@ class AddEditTransactionView:
         """Construct Flet layout for Entry / AddEditTransaction."""
         # Populate categories and form data
         self.load_transaction(transaction, initial_type=initial_type)
-        is_dark = theme_manager.is_dark()
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        input_bg = "#0F1726" if is_dark else COLOR_SURFACE_LOW
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_SECONDARY
-        primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
+        c = theme_manager.get_colors()
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        input_bg = c["glass_pill"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
+        primary_col = c["primary"]
 
         self._title.color = text_col
         self._subcategory_label.color = sub_col
         self._currency_symbol_text.color = sub_col
         self._amount_display.text_style = ft.TextStyle(weight=ft.FontWeight.W_800, color=text_col)
+        self._amount_display.cursor_color = primary_col
         self._date_text.color = text_col
         self._note_field.bgcolor = input_bg
         self._note_field.text_style = ft.TextStyle(color=text_col)
+        self._note_field.hint_style = ft.TextStyle(color=sub_col)
         self._note_field.border_color = border_col
+        self._note_field.focused_border_color = primary_col
+        self._ai_suggestion_row.bgcolor = input_bg
+        self._ai_suggestion_row.border = ft.Border.all(1, c["glass_border_active"])
+        self._ai_suggestion_row.content.controls[1].color = primary_col
+        self._ai_suggestion_row.content.controls[2].color = text_col
 
-        # Top Bar
+        # Top Bar (Spatial Glass)
         top_bar = ft.Container(
             bgcolor=card_bg,
-            border=ft.Border.only(bottom=ft.BorderSide(1, border_col)),
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.only(bottom=ft.BorderSide(1, c["glass_border_subtle"])),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=10),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
                     ft.IconButton(
                         icon=ft.Icons.ARROW_BACK,
-                        icon_color=primary_col,
+                        icon_color=text_col,
+                        tooltip="Back",
                         on_click=lambda e: self._go_back(),
                     ),
                     self._title,
@@ -415,12 +425,15 @@ class AddEditTransactionView:
             ),
         )
 
-        # Toggle Card + Amount Display (Stitch)
+        # Toggle Card + Amount Display (Spatial Glass)
         amount_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
-            border_radius=16,
-            padding=ft.Padding.symmetric(horizontal=20, vertical=16),
+            border_radius=24,
+            padding=ft.Padding.symmetric(horizontal=20, vertical=18),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                 spacing=14,
@@ -428,18 +441,20 @@ class AddEditTransactionView:
                     # Pill toggle
                     ft.Container(
                         bgcolor=input_bg,
+                        border=ft.Border.all(1, c["glass_border_subtle"]),
                         border_radius=24,
                         padding=ft.Padding.all(4),
                         content=ft.Row(
                             alignment=ft.MainAxisAlignment.CENTER,
+                            tight=True,
                             spacing=4,
                             controls=[self._expense_pill, self._income_pill],
                         ),
                     ),
-                    # Large Amount Display
+                    # Large Amount Display (CENTER avoids Flutter Web baseline layout assertion)
                     ft.Row(
                         alignment=ft.MainAxisAlignment.CENTER,
-                        vertical_alignment=ft.CrossAxisAlignment.BASELINE,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         spacing=4,
                         controls=[
                             self._currency_symbol_text,
@@ -450,11 +465,12 @@ class AddEditTransactionView:
             ),
         )
 
-        # Keypad Grid (Stitch 3-column touch keypad)
+        # Keypad Grid (Spatial Glass 3-column touch keypad)
         def _make_key(val: str) -> ft.Container:
             return ft.Container(
                 bgcolor=input_bg,
-                border_radius=12,
+                border=ft.Border.all(1, c["glass_border_subtle"]),
+                border_radius=14,
                 height=48,
                 expand=True,
                 alignment=ft.Alignment.CENTER,
@@ -465,9 +481,12 @@ class AddEditTransactionView:
 
         keypad = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
-            border_radius=16,
-            padding=ft.Padding.all(14),
+            border_radius=24,
+            padding=ft.Padding.all(16),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=8,
                 controls=[
@@ -531,12 +550,15 @@ class AddEditTransactionView:
             ),
         )
 
-        # Details Card (Categories + Date + Note)
+        # Details Card (Categories + Date + Note — Spatial Glass)
         details_card = ft.Container(
             bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
             border=ft.Border.all(1, border_col),
-            border_radius=16,
-            padding=ft.Padding.all(16),
+            border_radius=24,
+            padding=ft.Padding.all(20),
+            animate=SPATIAL_ANIMATION,
+            shadow=ft.BoxShadow(spread_radius=0, blur_radius=24, color=c["spatial_shadow"], offset=ft.Offset(0, 6)),
             content=ft.Column(
                 spacing=14,
                 controls=[
@@ -544,9 +566,9 @@ class AddEditTransactionView:
                     self._ai_suggestion_row,
                     self._category_chips_row,
                     self._subcategory_section,
-                    ft.Divider(color=border_col),
+                    ft.Divider(color=c["glass_border_subtle"]),
                     date_row,
-                    ft.Divider(color=border_col),
+                    ft.Divider(color=c["glass_border_subtle"]),
                     ft.Text("NOTE / MERCHANT", color=sub_col, size=11, weight=ft.FontWeight.W_700),
                     self._note_field,
                     self._error_text,
@@ -554,11 +576,21 @@ class AddEditTransactionView:
             ),
         )
 
-        # Save Button
+        # Save Button (Spatial Gradient Pill)
         save_btn = ft.Container(
             height=52,
-            border_radius=14,
-            bgcolor=primary_col,
+            border_radius=16,
+            gradient=ft.LinearGradient(
+                begin=ft.Alignment.TOP_LEFT,
+                end=ft.Alignment.BOTTOM_RIGHT,
+                colors=["#3B82F6", "#7C3AED"],
+            ),
+            shadow=ft.BoxShadow(
+                spread_radius=0,
+                blur_radius=18,
+                color=ft.Colors.with_opacity(0.35, "#6366F1"),
+                offset=ft.Offset(0, 4),
+            ),
             alignment=ft.Alignment.CENTER,
             ink=True,
             on_click=self._on_save_click,
@@ -572,17 +604,17 @@ class AddEditTransactionView:
             ),
         )
 
-        # Main scrollable body — same pattern as Dashboard (ft.ListView expand=True works)
+        # Main scrollable body
         scroll_content = ft.ListView(
             expand=True,
             spacing=16,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
                 amount_card,
                 keypad,
                 details_card,
                 save_btn,
-                ft.Container(height=80),
+                ft.Container(height=28),
             ],
         )
 
@@ -611,10 +643,10 @@ class AddEditTransactionView:
         self._categories_by_id = {c.id: c for c in self._categories}
 
         # Build category chips
-        is_dark = theme_manager.is_dark()
-        unsel_bg = "#0F1726" if is_dark else COLOR_SURFACE_CARD
-        unsel_txt = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
+        c = theme_manager.get_colors()
+        unsel_bg = c["glass_pill"]
+        unsel_txt = c["on_surface"]
+        border_col = c["glass_border"]
         self._category_chips_row.controls.clear()
         for cat in self._categories:
             from components.transaction_card import _resolve_icon
@@ -629,7 +661,7 @@ class AddEditTransactionView:
                     spacing=6,
                     tight=True,
                     controls=[
-                        ft.Icon(_resolve_icon(cat.icon or "payments"), size=14, color=COLOR_PRIMARY),
+                        ft.Icon(_resolve_icon(cat.icon or "payments"), size=14, color=c["primary"]),
                         ft.Text(cat.name, size=12, color=unsel_txt, weight=ft.FontWeight.W_500),
                     ],
                 ),
@@ -641,7 +673,8 @@ class AddEditTransactionView:
             self._transaction_id = transaction.id
             self._title.value = "Edit Entry"
             self._delete_btn.visible = True
-            self._set_type(transaction.transaction_type.value)
+            t_val = transaction.transaction_type.value if hasattr(transaction.transaction_type, "value") else str(transaction.transaction_type)
+            self._set_type(t_val)
             self._amount_str = f"{transaction.amount_paise / 100:.2f}"
             self._amount_display.value = self._amount_str
             self._note_field.value = transaction.description or ""

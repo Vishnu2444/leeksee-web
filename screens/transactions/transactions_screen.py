@@ -52,7 +52,7 @@ from config.settings import (
     COLOR_TERTIARY_CONTAINER,
     DEFAULT_CURRENCY,
 )
-from config.theme_manager import theme_manager
+from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
 from database.models import Category, Transaction, TransactionType, User
 from services.category_service import CategoryService
 from services.profile_service import ProfileService
@@ -491,24 +491,27 @@ class TransactionsView:
                 pass
 
     def build(self) -> ft.Control:
-        is_dark = theme_manager.is_dark()
-        bar_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD
-        border_col = "#222E48" if is_dark else COLOR_OUTLINE_VARIANT
-        text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
-        sub_col = "#94A3B8" if is_dark else COLOR_OUTLINE
+        c = theme_manager.get_colors()
+        is_dark = c["is_dark"]
+        bar_bg = c["glass_card"]
+        card_bg = c["glass_card"]
+        border_col = c["glass_border"]
+        text_col = c["on_surface"]
+        sub_col = c["on_surface_variant"]
         primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
 
-        self._search_input.bgcolor = card_bg
+        self._search_input.bgcolor = c["glass_pill"]
         self._search_input.border_color = border_col
         self._search_input.text_style = ft.TextStyle(color=text_col, size=14)
         self._search_input.hint_style = ft.TextStyle(color=sub_col, size=13)
 
-        # Top App Bar
+        # Top App Bar (clean single-line Spatial Glass header; live clock lives in universal bar)
         top_bar = ft.Container(
             bgcolor=bar_bg,
-            border=ft.Border.only(bottom=ft.BorderSide(1, border_col)),
-            padding=ft.Padding.symmetric(horizontal=16, vertical=10),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.only(bottom=ft.BorderSide(1, c["glass_border_subtle"])),
+            padding=ft.Padding.symmetric(horizontal=22, vertical=10),
+            animate=SPATIAL_ANIMATION,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -520,18 +523,11 @@ class TransactionsView:
                         tooltip="Back to Home",
                         on_click=lambda e: self._switch_to_tab(0) if self._switch_to_tab else None,
                     ),
-                    ft.Column(
-                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                        spacing=1,
-                        controls=[
-                            ft.Text(
-                                "Expenses List",
-                                color=text_col,
-                                size=17,
-                                weight=ft.FontWeight.W_800,
-                            ),
-                            self._live_time_text,
-                        ],
+                    ft.Text(
+                        "Expenses List",
+                        color=text_col,
+                        size=18,
+                        weight=ft.FontWeight.W_800,
                     ),
                     ft.Row(
                         spacing=2,
@@ -545,12 +541,11 @@ class TransactionsView:
                             ),
                             ft.IconButton(
                                 icon=ft.Icons.FILTER_ALT,
-                                icon_color=COLOR_PRIMARY if self._get_active_filters_count() > 0 else text_col,
+                                icon_color=c["primary"] if self._get_active_filters_count() > 0 else text_col,
                                 icon_size=20,
                                 tooltip="Filter & Refine",
                                 on_click=lambda e: self._open_filter_modal(),
                             ),
-                            self._theme_icon,
                         ],
                     ),
                 ],
@@ -559,7 +554,7 @@ class TransactionsView:
         self._top_bar = top_bar
 
         # Search field styling
-        self._search_input.bgcolor = card_bg
+        self._search_input.bgcolor = c["glass_pill"]
         self._search_input.border_color = border_col
         self._search_input.text_style = ft.TextStyle(color=text_col, size=14)
         self._search_input.hint_style = ft.TextStyle(color=sub_col, size=13)
@@ -700,14 +695,14 @@ class TransactionsView:
 
         scroll_content = ft.ListView(
             expand=True,
-            spacing=12,
-            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            spacing=14,
+            padding=ft.Padding.symmetric(horizontal=22, vertical=16),
             controls=[
                 self._search_input,
                 filters_row,
                 self._summary_container,
                 self._grouped_column,
-                ft.Container(height=80),
+                ft.Container(height=28),
             ],
         )
 

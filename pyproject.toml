@@ -1,11 +1,12 @@
 [project]
 name = "leaksee"
 version = "1.0.1"
-description = "Leaksee — Privacy-First AI Personal Expense Tracker"
+description = "Leaksee — Privacy-First AI Personal Expense Tracker (Web Application)"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "flet==1.0.3",
+    "flet-web==1.0.3",
     "flet-charts==1.0.3",
     "sqlalchemy>=2.0.0",
     "pydantic>=2.0.0",
@@ -31,16 +32,10 @@ module = "main"
 exclude = [
     "data",
     "tests",
-    "docs",
     "requirements-dev.txt",
-    "stitch_ai_personal_expense_tracker",
-    "web_ui",
     ".pytest_cache",
     ".git",
     "__pycache__",
-    "assets/test_icon.png",
-    "assets/test_icon_clean.png",
-    "assets/leaksee_original.jpg",
 ]
 
 [tool.flet.cleanup]
@@ -62,14 +57,12 @@ package_files = [
     "*.typed",
 ]
 
-[tool.flet.android]
-package = "org.leaksee.leaksee"
-build_number = 2
-target_arch = ["arm64-v8a"]
-permissions = [
-    "android.permission.INTERNET",
-]
+[tool.flet.splash]
+color = "#FAF8FF"
+dark_color = "#0F131D"
 
-[tool.flet.flutter.pubspec.dependency_overrides]
-shared_preferences_android = "2.4.28"
-jni_flutter = "1.0.3"
+[tool.flet.web]
+renderer = "auto"
+route_url_strategy = "path"
+pwa_background_color = "#0F131D"
+pwa_theme_color = "#0041DC"
