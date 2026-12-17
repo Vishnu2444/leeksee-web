@@ -66,6 +66,7 @@ from utils.date_utils import (
     today,
 )
 from utils.formatting import format_currency, format_saved_time
+from utils.session_context import get_session_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -749,7 +750,9 @@ class TransactionsView:
         temp_sort = self._sort_order
 
         # Fetch active user categories
-        user_id = self._user.id if self._user else 1
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            return
         categories = self._category_service.list_categories(user_id)
 
         # Inputs for custom dates & amounts
@@ -1108,7 +1111,9 @@ class TransactionsView:
         text_col = "#FFFFFF" if is_dark else COLOR_ON_SURFACE
         primary_col = "#8B5CF6" if is_dark else COLOR_PRIMARY
 
-        user_id = self._user.id if self._user else 1
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            return
         categories = self._category_service.list_categories(user_id)
 
         def _select_and_close(cat_id: Optional[int], cat_name: Optional[str]):
@@ -1301,8 +1306,9 @@ class TransactionsView:
 
         def _confirm_delete(e):
             try:
-                user = self._profile_service.get_current_user()
-                user_id = user.id if user else 1
+                user_id = get_session_user_id(self._page, self._user)
+                if not user_id:
+                    return
                 self._transaction_service.delete_transaction(txn.id, user_id=user_id)
                 if hasattr(dialog, "open"):
                     dialog.open = False
@@ -1502,8 +1508,10 @@ class TransactionsView:
     def refresh(self) -> None:
         """Fetch transactions from DB applying multi-criteria filters."""
         try:
-            self._user = self._profile_service.get_current_user()
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page)
+            if not user_id:
+                return
+            self._user = self._profile_service.get_user_by_id(user_id)
             currency = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY
             is_dark = theme_manager.is_dark()
             card_bg = "#151D30" if is_dark else COLOR_SURFACE_CARD

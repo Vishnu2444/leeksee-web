@@ -197,7 +197,7 @@ def test_gain_loss_and_add_edit_views_non_empty():
     # Switch to Calculator
     analytics._switch_segmented_tab("CALCULATOR")
     assert analytics._tab_content_container.content is not None
-    assert len(analytics._tab_content_container.content.controls) >= 3
+    assert len(analytics._tab_content_container.content.controls) >= 2
 
     # 2. AddEdit Transaction Entry Form
     add_edit = AddEditTransactionView()
@@ -273,7 +273,7 @@ def test_dashboard_quick_add_income_modal():
     # In dash.build(), controls[1] is scroll_content, and its first control is top formula, second is quick_actions_row
     scroll_col = ctrl.controls[1]
     quick_actions = scroll_col.controls[1]
-    assert len(quick_actions.controls) == 4
+    assert len(quick_actions.controls) == 5
     # Button 0 is Add Expense, Button 1 is Add Income
     expense_text = quick_actions.controls[0].content.controls[1].value
     income_text = quick_actions.controls[1].content.controls[1].value
@@ -322,8 +322,8 @@ def test_gain_loss_calculator_interactive_calculations():
     analytics = AnalyticsView()
     ctrl = analytics.build()
     assert ctrl is not None
-    # Cards in Calculator tab including analytics charts
-    assert len(analytics._tab_content_container.content.controls) >= 3
+    # Calculator tab now holds calculator hero/inputs + month planner (charts moved to Analytics tab)
+    assert len(analytics._tab_content_container.content.controls) >= 2
 
     # Initial standard state: 50,000 Inflow, 20,000 Fixed, 12,000 Variable
     analytics._calc_income_input.value = "50000.00"
@@ -534,35 +534,34 @@ def test_ledger_full_working_condition():
 
 def test_analytics_charts_below_calculator():
     from unittest.mock import MagicMock
-    from screens.analytics.analytics_screen import AnalyticsView
+    from screens.analytics.charts_analytics_screen import ChartsAnalyticsView
     import flet_charts as fc
 
     page = MagicMock()
     page.overlay = []
 
-    analytics = AnalyticsView()
+    analytics = ChartsAnalyticsView()
     analytics.set_page(page)
     ctrl = analytics.build()
+    analytics.refresh()
     assert ctrl is not None
 
-    # Total 8 cards across the 3 responsive grid rows in calculator tab
-    card_count = sum(len(row.controls) for row in analytics._tab_content_container.content.controls)
-    assert card_count == 8
+    # Analytics tab holds all 6 chart & analysis cards in its responsive grid
+    grid_row = ctrl.controls[2]
+    assert len(grid_row.controls) == 6
 
-    # Card 4: Cash flow bar chart
+    # Spending / Income Breakdown donut + hover pill
+    assert analytics._spending_donut_container.content is not None
+    assert analytics._income_donut_container.content is not None
+
+    # Cash flow bar chart
     assert analytics._cashflow_barchart_container.content is not None
 
-    # Card 5: Category distribution pie chart
-    assert analytics._category_piechart_container.content is not None
-
-    # Card 6: Cumulative savings trajectory line chart
+    # Cumulative savings trajectory line chart
     assert analytics._trajectory_linechart_container.content is not None
-    assert isinstance(analytics._trajectory_linechart_container.content, fc.LineChart)
 
-    # Card 7: 50-30-20 budget rule gauge
-    assert analytics._budget_rule_gauge_container.content is not None
-
-    # Card 8: Key analytics takeaways highlights
+    # 50-30-20 budget rule gauge & insights highlights
+    assert len(analytics._budget_rule_gauge_container.controls) == 3
     assert analytics._analytics_highlights_container.content is not None
 
 

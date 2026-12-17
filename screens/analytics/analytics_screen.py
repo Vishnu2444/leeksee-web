@@ -96,6 +96,7 @@ from services.profile_service import ProfileService
 from services.transaction_service import TransactionService
 from utils.formatting import format_currency
 from utils.pdf_export import generate_audit_pdf_bytes
+from utils.session_context import get_session_user_id
 from utils.storage import get_data_dir
 
 logger = logging.getLogger(__name__)
@@ -505,7 +506,9 @@ class AnalyticsView:
     def _on_export_pdf(self, e=None) -> str:
         """Generate a real Financial Audit PDF report and save it to storage / native save dialog."""
         try:
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return ""
             user_name = self._user.name if self._user and self._user.name else "User"
             profession = self._user.profession if self._user and self._user.profession else "Individual"
             currency = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY
@@ -1093,8 +1096,9 @@ class AnalyticsView:
         self._calc_days_badge.value = f"{num_days} Days"
 
         try:
-            user = self._profile_service.get_current_user()
-            user_id = user.id if user else 1
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return
 
             cal_summary = self._calculation_service.calculate_period_summary(
                 user_id=user_id, start_date=self._calc_from_date, end_date=self._calc_to_date
@@ -2112,24 +2116,7 @@ class AnalyticsView:
                         ft.Container(col={"xs": 12, "lg": 6}, content=calc_inputs_card),
                     ],
                 ),
-                ft.ResponsiveRow(
-                    spacing=16,
-                    run_spacing=16,
-                    controls=[
-                        ft.Container(col={"xs": 12, "lg": 6}, content=barchart_card),
-                        ft.Container(col={"xs": 12, "lg": 6}, content=piechart_card),
-                        ft.Container(col={"xs": 12, "lg": 6}, content=trajectory_card),
-                        ft.Container(col={"xs": 12, "lg": 6}, content=budget_rule_card),
-                    ],
-                ),
-                ft.ResponsiveRow(
-                    spacing=16,
-                    run_spacing=16,
-                    controls=[
-                        ft.Container(col={"xs": 12, "lg": 6}, content=planner_card),
-                        ft.Container(col={"xs": 12, "lg": 6}, content=takeaways_card),
-                    ],
-                ),
+                planner_card,
             ],
         )
 
@@ -2205,7 +2192,9 @@ class AnalyticsView:
     def _export_ledger_csv(self, e=None) -> str:
         """Export current filtered ledger entries to a CSV file in writable storage."""
         try:
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return ""
             export_dir = self._get_export_dir(user_id)
             today_str = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = f"leaksee_ledger_{today_str}.csv"
@@ -2878,8 +2867,10 @@ class AnalyticsView:
     def refresh(self) -> None:
         """Fetch fresh financial data from DB and update dynamic fields for the active tab."""
         try:
-            self._user = self._profile_service.get_current_user()
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page)
+            if not user_id:
+                return
+            self._user = self._profile_service.get_user_by_id(user_id)
             currency = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY
             sym = CURRENCY_SYMBOLS.get(currency, "₹")
 

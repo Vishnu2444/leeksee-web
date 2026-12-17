@@ -60,10 +60,12 @@ def show_category_management_dialog(
     on_change: Optional[Callable[[], None]] = None,
 ) -> None:
     """Open the Category Management modal."""
+    from utils.session_context import get_session_user_id
+
     category_service = CategoryService()
-    profile_service = ProfileService()
-    user = profile_service.get_current_user()
-    user_id = user.id if user else 1
+    user_id = get_session_user_id(page)
+    if not user_id:
+        return
 
     is_dark = theme_manager.is_dark()
     bg_color = "#0B0F19" if is_dark else "#FAF8FF"
@@ -185,7 +187,7 @@ def show_category_management_dialog(
     def _delete_cat(cid: int, name: str):
         def _confirm(ev):
             try:
-                category_service.delete_category(cid, soft=True)
+                category_service.delete_category(cid, soft=True, user_id=user_id)
                 confirm_dlg.open = False
                 page.update()
                 _refresh_categories_list()
@@ -207,7 +209,7 @@ def show_category_management_dialog(
 
     def _delete_sub(sid: int):
         try:
-            category_service.delete_subcategory(sid, soft=True)
+            category_service.delete_subcategory(sid, soft=True, user_id=user_id)
             _refresh_categories_list()
         except Exception:
             pass
@@ -233,7 +235,7 @@ def show_category_management_dialog(
             val = (sub_input.value or "").strip()
             if val:
                 try:
-                    category_service.create_subcategory(category_id=cat.id, name=val)
+                    category_service.create_subcategory(category_id=cat.id, name=val, user_id=user_id)
                     sub_dlg.open = False
                     page.update()
                     _refresh_categories_list()

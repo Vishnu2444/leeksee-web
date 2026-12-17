@@ -93,3 +93,126 @@ def test_complete_onboarding_pipeline(isolated_db):
     user_cats = category_service.list_categories(user.id)
     assert len(user_cats) == 5
 
+
+def test_welcome_step2_signin_register_and_settings_login(isolated_db):
+    from unittest.mock import MagicMock
+    from screens.onboarding.welcome_screen import WelcomeView
+    from screens.personalization.personalization_screen import PersonalizationView
+
+    on_done = MagicMock()
+    welcome = WelcomeView(on_complete=on_done)
+    welcome.build()
+
+    assert welcome._step == 1
+    welcome._name_field.value = "Aarav"
+    welcome._select_profession("Doctor")
+    welcome._on_next_step(None)
+
+    # Profile is persisted and Step 2 renders Sign In / Register + Google OAuth
+    assert welcome._step == 2
+    assert welcome._created_user_id is not None
+    on_done.assert_not_called()
+
+    # Step 2 controls contain Sign In, Register, and Continue with Google
+    step2_texts = []
+    def _collect(ctrl):
+        for attr in ("value", "label", "text", "content"):
+            v = getattr(ctrl, attr, None)
+            if isinstance(v, str) and v:
+                step2_texts.append(v)
+        ch = getattr(ctrl, "content", None)
+        if ch is not None and not isinstance(ch, str):
+            _collect(ch)
+        lst = getattr(ctrl, "controls", None)
+        if lst:
+            for item in lst:
+                _collect(item)
+
+    _collect(welcome._main_container)
+    joined = " | ".join(step2_texts)
+    assert "STEP 2 OF 2" in joined
+    assert "Sign In or Register" in joined
+    assert "Sign In" in joined
+    assert "Register" in joined
+    assert "Continue with Google" in joined
+
+    # Settings view displays dedicated Login option
+    settings_view = PersonalizationView()
+    settings_root = settings_view.build()
+    settings_texts = []
+
+    def _collect_settings(ctrl):
+        for attr in ("value", "label", "text", "content"):
+            v = getattr(ctrl, attr, None)
+            if isinstance(v, str) and v:
+                settings_texts.append(v)
+        ch = getattr(ctrl, "content", None)
+        if ch is not None and not isinstance(ch, str):
+            _collect_settings(ch)
+        lst = getattr(ctrl, "controls", None)
+        if lst:
+            for item in lst:
+                _collect_settings(item)
+
+    _collect_settings(settings_root)
+    settings_joined = " | ".join(settings_texts)
+    assert "Continue with Google" in settings_joined
+    assert "Google Sign-In" in settings_joined
+
+
+def test_login_page_after_welcome_dashboard(isolated_db):
+    from unittest.mock import MagicMock
+    from screens.auth.login_screen import LoginView
+    from screens.onboarding.welcome_screen import WelcomeView
+
+    on_entered_app = MagicMock()
+    opened_login = []
+
+    def _open_login_after_welcome():
+        lv = LoginView(on_success=on_entered_app, on_back=lambda: None, allow_offline=True)
+        root = lv.build()
+        opened_login.append((lv, root))
+
+    welcome = WelcomeView(on_complete=_open_login_after_welcome)
+    welcome.build()
+    welcome._name_field.value = "Priya"
+    welcome._select_profession("Developer")
+    welcome._on_submit(None)
+
+    assert len(opened_login) == 1
+    on_entered_app.assert_not_called()
+
+    lv, root = opened_login[0]
+    texts = []
+
+    def _walk(ctrl):
+        for attr in ("value", "label", "text", "hint_text", "content"):
+            val = getattr(ctrl, attr, None)
+            if isinstance(val, str) and val:
+                texts.append(val)
+        ch = getattr(ctrl, "content", None)
+        if ch is not None and not isinstance(ch, str):
+            _walk(ch)
+        for item in getattr(ctrl, "controls", None) or []:
+            _walk(item)
+
+    _walk(root)
+    joined = " | ".join(texts)
+    assert "GOOGLE SIGN-IN" in joined
+    assert "Continue with Google" in joined
+    assert "Remember Me" in joined
+    assert "Use Email & Password instead" in joined
+    assert lv._show_email_form is False
+
+    # Expand optional Email / Register section & toggle to Register mode
+    lv._show_email_form = True
+    lv._toggle_mode()
+    texts.clear()
+    _walk(lv._main_container)
+    reg_joined = " | ".join(texts)
+    assert "REGISTER" in reg_joined
+    assert "Already have an Account?" in reg_joined
+    assert "Forgot Password?" in reg_joined
+
+
+

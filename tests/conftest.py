@@ -9,6 +9,9 @@ import tempfile
 # Isolate all pytest DB operations from the workspace data/ directory.
 _PYTEST_DATA_DIR = tempfile.mkdtemp(prefix="leaksee_pytest_data_")
 os.environ["LEAKSEE_DATA_DIR"] = _PYTEST_DATA_DIR
+os.environ.setdefault("LEAKSEE_MULTI_USER", "false")
+os.environ.pop("DATABASE_URL", None)
+os.environ.pop("RENDER", None)
 
 import utils.flet_compat  # noqa: E402, F401 — Ensure Flet 1.0 compatibility layer is active
 import pytest  # noqa: E402

@@ -15,6 +15,7 @@ from typing import Optional
 from database.database import get_session
 from database.models import User
 from database.repositories.user_repository import UserRepository
+from utils.session_context import get_current_user_id, is_multi_user_mode
 from utils.validators import (
     validate_name,
     validate_profession_text,
@@ -38,18 +39,118 @@ class ProfileService:
         )
     """
 
-    def get_current_user(self) -> Optional[User]:
+    def get_current_user(self, user_id: Optional[int] = None) -> Optional[User]:
         """
-        Return the active user, or None if no profile exists yet.
+        Return the active user, or None if not authenticated/created.
 
-        In Phase 1 the app is single-user. This returns the first user record.
+        Priority:
+        1. Explicit ``user_id``
+        2. Per-session ``ContextVar`` / active Flet page user ID
+        3. First user fallback ONLY in single-user local mode (never in cloud multi-user mode).
         """
+        target_uid = user_id if user_id is not None else get_current_user_id()
         with get_session() as session:
             repo = UserRepository(session)
-            return repo.get_first_user()
+            if target_uid is not None:
+                user = repo.get_by_id(int(target_uid))
+                if user is not None:
+                    session.expunge(user)
+                return user
+            if is_multi_user_mode():
+                return None
+            user = repo.get_first_user()
+            if user is not None:
+                session.expunge(user)
+            return user
+
+    def get_user_by_id(self, user_id: int) -> Optional[User]:
+        """Fetch an explicit user profile by primary key."""
+        with get_session() as session:
+            repo = UserRepository(session)
+            user = repo.get_by_id(int(user_id))
+            if user is not None:
+                session.expunge(user)
+            return user
+
+    def get_by_auth_uid(self, auth_uid: str) -> Optional[User]:
+        """Fetch a user profile linked to a Supabase Auth UUID."""
+        with get_session() as session:
+            repo = UserRepository(session)
+            user = repo.get_by_auth_uid(auth_uid)
+            if user is not None:
+                session.expunge(user)
+            return user
+
+    def get_or_create_oauth_user(
+        self,
+        *,
+        auth_uid: str,
+        email: Optional[str] = None,
+        display_name: Optional[str] = None,
+        link_user_id: Optional[int] = None,
+    ) -> User:
+        """
+        Map an authenticated Supabase ``auth.users.id`` (``auth_uid``) to an isolated
+        application ``User`` row, linking an onboarding profile only if it isn't
+        already owned by a different ``auth_uid``.
+        """
+        clean_uid = (auth_uid or "").strip()
+        clean_email = (email or "").strip().lower() or None
+        if not clean_uid:
+            raise ValueError("Authenticated user subject (auth_uid) is required.")
+
+        with get_session() as session:
+            repo = UserRepository(session)
+            existing = repo.get_by_auth_uid(clean_uid)
+            if existing is not None:
+                if clean_email and existing.email != clean_email:
+                    existing.email = clean_email
+                session.commit()
+                session.refresh(existing)
+                session.expunge(existing)
+                return existing
+
+            if link_user_id is not None:
+                candidate = repo.get_by_id(int(link_user_id))
+                if candidate is not None and (not candidate.auth_uid or candidate.auth_uid == clean_uid):
+                    candidate.auth_uid = clean_uid
+                    if clean_email:
+                        candidate.email = clean_email
+                    candidate.is_onboarding_complete = True
+                    session.commit()
+                    session.refresh(candidate)
+                    session.expunge(candidate)
+                    return candidate
+
+            fallback_name = (
+                (display_name or "").strip()
+                or (clean_email.split("@")[0].replace(".", " ").strip().title() if clean_email else "")
+                or "Leaksee User"
+            )
+            try:
+                safe_name = validate_name(fallback_name[:80], field="Name")
+            except ValueError:
+                safe_name = "Leaksee User"
+
+            user = User(
+                auth_uid=clean_uid,
+                email=clean_email,
+                name=safe_name,
+                profession="Other",
+                profession_custom="Member",
+                currency=DEFAULT_CURRENCY,
+                is_onboarding_complete=True,
+            )
+            repo.create(user)
+            session.commit()
+            session.refresh(user)
+            session.expunge(user)
+            return user
 
     def has_user(self) -> bool:
-        """Return True if at least one user profile exists."""
+        """Return True if an active profile exists (scoped to session in multi-user mode)."""
+        if is_multi_user_mode():
+            return self.get_current_user() is not None
         with get_session() as session:
             repo = UserRepository(session)
             return repo.count() > 0

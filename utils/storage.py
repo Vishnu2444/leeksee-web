@@ -17,6 +17,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +92,41 @@ def get_database_path() -> Path:
     return db_file
 
 
+def is_postgresql_url(url: str) -> bool:
+    """Return True if the given SQLAlchemy URL targets PostgreSQL."""
+    lower = (url or "").strip().lower()
+    return lower.startswith("postgresql") or lower.startswith("postgres://")
+
+
+def normalize_postgres_url(raw_url: str) -> str:
+    """
+    Normalize a PostgreSQL URL for SQLAlchemy + psycopg 3 and enforce SSL
+    (``sslmode=require``) when targeting non-local hosted databases like Supabase.
+    """
+    cleaned = (raw_url or "").strip()
+    if cleaned.startswith("postgres://"):
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgres://"):]
+    elif cleaned.startswith("postgresql://"):
+        cleaned = "postgresql+psycopg://" + cleaned[len("postgresql://"):]
+
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    is_local = host in {"localhost", "127.0.0.1", "::1"}
+    query_items = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    if not is_local and "sslmode" not in query_items:
+        query_items["sslmode"] = "require"
+    rebuilt = parsed._replace(query=urlencode(query_items))
+    return urlunparse(rebuilt)
+
+
 def get_database_url() -> str:
-    """Return SQLAlchemy SQLite database URL."""
+    """Return configured PostgreSQL ``DATABASE_URL`` or local SQLite fallback URL."""
+    env_db_url = (os.environ.get("DATABASE_URL") or "").strip()
+    if env_db_url:
+        if is_postgresql_url(env_db_url):
+            return normalize_postgres_url(env_db_url)
+        return env_db_url
+
     db_path = get_database_path()
     _ensure_writable_directory(db_path.parent)
     return f"sqlite:///{db_path.as_posix()}"

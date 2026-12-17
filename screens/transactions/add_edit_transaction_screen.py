@@ -45,6 +45,7 @@ from database.models import Category, Transaction, TransactionType
 from services.category_service import CategoryService
 from services.profile_service import ProfileService
 from services.transaction_service import TransactionService
+from utils.session_context import get_session_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -633,8 +634,11 @@ class AddEditTransactionView:
 
     def load_transaction(self, transaction: Optional[Transaction] = None, initial_type: str = "EXPENSE") -> None:
         """Reset form or load an existing transaction for editing."""
-        user = self._profile_service.get_current_user()
-        user_id = user.id if user else 1
+        user_id = get_session_user_id(self._page)
+        if not user_id:
+            return
+        user = self._profile_service.get_user_by_id(user_id)
+        self._user_id = user_id
         self._currency = user.currency if user and user.currency else DEFAULT_CURRENCY
         self._currency_symbol_text.value = CURRENCY_SYMBOLS.get(self._currency, "$")
 
@@ -730,8 +734,9 @@ class AddEditTransactionView:
 
         amount_str = f"{val:.2f}"
         desc = (self._note_field.value or "").strip()
-        user = self._profile_service.get_current_user()
-        user_id = user.id if user else (self._user_id or 1)
+        user_id = get_session_user_id(self._page) or self._user_id
+        if not user_id:
+            return
 
         try:
             if self._transaction_id:
@@ -786,8 +791,9 @@ class AddEditTransactionView:
 
         def _confirm_delete(ev):
             try:
-                user = self._profile_service.get_current_user()
-                user_id = user.id if user else (self._user_id or 1)
+                user_id = get_session_user_id(self._page) or self._user_id
+                if not user_id:
+                    return
                 self._transaction_service.delete_transaction(self._transaction_id, user_id=user_id)
                 if hasattr(dialog, "open"):
                     dialog.open = False

@@ -246,18 +246,22 @@ class TestNoHardcodedDevProfile:
         assert "Expenses: ₹0.00" in dash._deduction_text.value
 
     def test_dashboard_empty_spending_breakdown_and_recent_expenses(self, isolated_db):
-        """Spending Breakdown and Recent Expenses must show 'No expenses yet' when no transactions exist."""
+        """Analytics breakdown and Dashboard recent expenses must show empty states cleanly when no transactions exist."""
+        from screens.analytics.charts_analytics_screen import ChartsAnalyticsView
         from screens.dashboard.dashboard_screen import DashboardView
+
+        analytics_charts = ChartsAnalyticsView()
+        analytics_charts.build()
+        analytics_charts.refresh()
+
+        legend_texts = [
+            c.value if hasattr(c, "value") else (c.content.value if hasattr(c, "content") and hasattr(c.content, "value") else "")
+            for c in analytics_charts._spending_legend_column.controls
+        ]
+        assert any("No expenses yet" in t for t in legend_texts)
 
         dash = DashboardView()
         dash.refresh()
-
-        # Legend column in spending breakdown should show "No expenses yet"
-        legend_texts = [
-            c.content.value if hasattr(c, "content") and hasattr(c.content, "value") else ""
-            for c in dash._legend_column.controls
-        ]
-        assert any("No expenses yet" in t for t in legend_texts)
 
         # Recent transactions list should show "No expenses yet"
         recent_texts = []

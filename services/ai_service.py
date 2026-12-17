@@ -1,7 +1,7 @@
 """
-Spendora — AI Service (Personal Financial ChatGPT).
+Leaksee — AI Service (Personal Financial Assistant).
 
-Integrates Google Gemini (gemini-3.8-flash) and local financial intelligence for:
+Integrates Google Gemini (gemini-4-carbon with automatic fallback) and local financial intelligence for:
 1. Personalized category prediction based on profession and lifestyle baselines.
 2. Grounded, conversational financial assistant (Personal Financial ChatGPT) with:
    - Full live visibility into balances, budgets, ledger, burn rate, and cash flow.
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from datetime import date, timedelta
 from decimal import Decimal
@@ -45,12 +46,21 @@ from utils.date_utils import (
     today,
 )
 from utils.formatting import format_currency
+from utils.security import redact_secrets, sanitize_user_text
 from utils.validators import validate_category_name
 
 logger = logging.getLogger(__name__)
 
-# Primary Gemini model
-GEMINI_MODEL = "gemini-3.8-flash"
+# Flagship Gemini 4 model (configurable override + resilient fallback chain)
+GEMINI_MODEL = os.getenv("LEAKSEE_GEMINI_MODEL", "gemini-4-carbon").strip() or "gemini-4-carbon"
+GEMINI_FALLBACK_MODELS = (
+    GEMINI_MODEL,
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-argon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+)
 
 
 class AIContextScope(str, Enum):
@@ -112,7 +122,7 @@ class AIService:
                 from google import genai
                 self._client = genai.Client(api_key=self._api_key)
             except Exception as exc:
-                logger.warning("Failed to initialize GenAI client: %s", exc)
+                logger.warning("Failed to initialize GenAI client: %s", redact_secrets(str(exc)))
                 self._client = None
 
         self._calculation_service = CalculationService()
@@ -167,6 +177,35 @@ class AIService:
         self._conversation_history = []
         self._pending_candidate_transaction = None
 
+    def _generate_with_best_model(self, contents: str, config: Any) -> Any:
+        """
+        Invoke Gemini starting with the primary flagship model (`GEMINI_MODEL`)
+        and falling back gracefully if a specific tier/model ID is unavailable.
+        """
+        seen: set[str] = set()
+        last_exc: Optional[Exception] = None
+        candidates = [GEMINI_MODEL, *GEMINI_FALLBACK_MODELS]
+        for model_id in candidates:
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            try:
+                return self._client.models.generate_content(
+                    model=model_id,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "Gemini model %s unavailable (%s); trying next tier",
+                    model_id,
+                    type(exc).__name__,
+                )
+        if last_exc:
+            raise last_exc
+        raise RuntimeError("No Gemini model available.")
+
     # ------------------------------------------------------------------
     # Category Prediction
     # ------------------------------------------------------------------
@@ -211,8 +250,7 @@ class AIService:
         try:
             from google.genai import types
 
-            response = self._client.models.generate_content(
-                model=GEMINI_MODEL,
+            response = self._generate_with_best_model(
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
@@ -245,7 +283,10 @@ class AIService:
                     return validated
 
         except Exception as exc:
-            logger.warning("Gemini category prediction failed (%s) — falling back", exc)
+            logger.warning(
+                "Gemini category prediction failed (%s) — falling back",
+                redact_secrets(str(exc)),
+            )
 
         return self._local_category_fallback(profession)
 
@@ -279,8 +320,8 @@ class AIService:
         - Returns structured AIChatResponse with action, reply, and suggested followups.
         """
         if not user_id:
-            user = self._profile_service.get_current_user()
-            user_id = user.id if user else 1
+            from utils.session_context import get_session_user_id
+            user_id = get_session_user_id(require=True)
 
         q_clean = query.strip().lower()
 
@@ -351,7 +392,8 @@ class AIService:
 
         # 2. If Cloud AI is Configured AND user has explicitly opted in
         if self.is_configured() and self.is_cloud_ai_enabled(user_id):
-            scope, scope_meta = self.classify_context_scope(query)
+            safe_query = sanitize_user_text(query, max_length=2000, allow_newlines=True, field="Question")
+            scope, scope_meta = self.classify_context_scope(safe_query)
             system_instruction = self._build_gemini_system_instruction(
                 context, scope=scope, scope_meta=scope_meta
             )
@@ -359,9 +401,8 @@ class AIService:
                 from google.genai import types
 
                 logger.info("Executing Cloud AI assistant query (model: %s, scope: %s)", GEMINI_MODEL, scope.value)
-                response = self._client.models.generate_content(
-                    model=GEMINI_MODEL,
-                    contents=query,
+                response = self._generate_with_best_model(
+                    contents=safe_query,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         temperature=0.3,
@@ -369,9 +410,9 @@ class AIService:
                 )
 
                 if response and response.text:
-                    reply_text = response.text.strip()
+                    reply_text = redact_secrets(response.text.strip())
                     self._record_turn(query, reply_text)
-                    followups = self._generate_suggested_followups(query, context)
+                    followups = self._generate_suggested_followups(safe_query, context)
                     return AIChatResponse(
                         reply=reply_text,
                         action="INSIGHT",

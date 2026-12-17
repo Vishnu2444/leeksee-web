@@ -32,6 +32,14 @@ class TransactionRepository:
     def get_by_id(self, transaction_id: int) -> Optional[Transaction]:
         return self._session.get(Transaction, transaction_id)
 
+    def get_by_id_for_user(self, transaction_id: int, user_id: int) -> Optional[Transaction]:
+        """Fetch a transaction only if it belongs to the acting user (record ownership lock)."""
+        return (
+            self._session.query(Transaction)
+            .filter(Transaction.id == transaction_id, Transaction.user_id == user_id)
+            .first()
+        )
+
     def list_for_user(
         self,
         user_id: int,

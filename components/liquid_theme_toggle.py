@@ -26,7 +26,7 @@ class LiquidThemeToggle(ft.Container):
         self._light_left = 4
         self._dark_left = w - orb_size - 4
 
-        is_dark = theme_manager.is_dark()
+        is_dark = theme_manager.is_dark(self._page_ref)
 
         self._sun_hint = ft.Icon(
             ft.Icons.LIGHT_MODE,
@@ -134,7 +134,7 @@ class LiquidThemeToggle(ft.Container):
 
     def sync(self, is_dark: Optional[bool] = None) -> None:
         """Animate the liquid toggle orb and track to match the current theme."""
-        dark = theme_manager.is_dark() if is_dark is None else is_dark
+        dark = theme_manager.is_dark(self._page_ref) if is_dark is None else is_dark
         self.bgcolor = self._track_bg(dark)
         self.border = ft.Border.all(1, self._track_border(dark))
         self._orb.left = self._dark_left if dark else self._light_left

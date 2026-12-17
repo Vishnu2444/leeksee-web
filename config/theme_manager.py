@@ -67,24 +67,53 @@ class ThemeMode:
 
 
 class ThemeManager:
-    """Singleton-style Theme Manager for reactive liquid dark mode toggling."""
+    """Session-aware Theme Manager for reactive liquid dark mode toggling."""
 
     def __init__(self) -> None:
         self._mode: str = ThemeMode.DARK  # Default to Spatial Dark mode
         self._listeners: List[Callable] = []
         self._page: Optional[ft.Page] = None
 
-    def set_page(self, page: ft.Page) -> None:
-        self._page = page
+    def _resolve_page(self, page: Optional[ft.Page] = None) -> Optional[ft.Page]:
+        if page is not None:
+            return page
+        try:
+            ctx_page = ft.context.page
+            if ctx_page is not None:
+                return ctx_page
+        except Exception:
+            pass
+        return self._page
 
-    def register_listener(self, listener: Callable) -> None:
+    def set_page(self, page: ft.Page) -> None:
+        from utils.session_context import is_multi_user_mode
+        if not is_multi_user_mode():
+            self._page = page
+
+    def register_listener(self, listener: Callable, page: Optional[ft.Page] = None) -> None:
         """Register callback to be invoked when theme changes."""
+        from utils.session_context import is_multi_user_mode
+        p = self._resolve_page(page)
+        if is_multi_user_mode() and p is not None:
+            data = p.data if isinstance(getattr(p, "data", None), dict) else {}
+            p.data = data
+            listeners = data.setdefault("_leaksee_theme_listeners", [])
+            if listener not in listeners:
+                listeners.append(listener)
+            return
         if listener not in self._listeners:
             self._listeners.append(listener)
 
     add_listener = register_listener
 
-    def unregister_listener(self, listener: Callable) -> None:
+    def unregister_listener(self, listener: Callable, page: Optional[ft.Page] = None) -> None:
+        from utils.session_context import is_multi_user_mode
+        p = self._resolve_page(page)
+        if is_multi_user_mode() and p is not None and isinstance(getattr(p, "data", None), dict):
+            listeners = p.data.get("_leaksee_theme_listeners")
+            if isinstance(listeners, list) and listener in listeners:
+                listeners.remove(listener)
+            return
         if listener in self._listeners:
             self._listeners.remove(listener)
 
@@ -92,84 +121,111 @@ class ThemeManager:
 
     @property
     def mode(self) -> str:
+        p = self._resolve_page()
+        if p is not None and isinstance(getattr(p, "data", None), dict):
+            page_mode = p.data.get("_leaksee_theme_mode")
+            if isinstance(page_mode, str) and page_mode:
+                return page_mode
         return self._mode
 
-    def is_dark(self) -> bool:
-        if self._mode == "DARK":
+    def is_dark(self, page: Optional[ft.Page] = None) -> bool:
+        p = self._resolve_page(page)
+        active_mode = self.mode if p is None else (
+            p.data.get("_leaksee_theme_mode", self._mode)
+            if isinstance(getattr(p, "data", None), dict)
+            else self._mode
+        )
+        if active_mode == "DARK":
             return True
-        elif self._mode == "SYSTEM" and self._page:
-            return self._page.platform_brightness == ft.Brightness.DARK
+        elif active_mode == "SYSTEM" and p:
+            return p.platform_brightness == ft.Brightness.DARK
         return False
 
     def toggle(self, page: Optional[ft.Page] = None) -> None:
         """Toggle between LIGHT and DARK mode."""
-        p = page or self._page
-        new_mode = "LIGHT" if self.is_dark() else "DARK"
+        p = self._resolve_page(page)
+        new_mode = "LIGHT" if self.is_dark(p) else "DARK"
         self.set_theme(new_mode, p)
 
     def load_saved_preference(self, page: Optional[ft.Page] = None) -> None:
-        """Load stored theme preference from database."""
-        p = page or self._page
+        """Load stored theme preference from database for the active session user."""
+        p = self._resolve_page(page)
         try:
+            from utils.session_context import resolve_active_user_id
             from database.database import get_session
-            from database.repositories.user_repository import UserRepository
-            with get_session() as session:
-                user = UserRepository(session).get_first_user()
-                if user:
+            uid = resolve_active_user_id(page=p)
+            if uid is not None:
+                with get_session() as session:
                     from database.models import UserPreference
                     pref = session.query(UserPreference).filter(
-                        UserPreference.user_id == user.id,
+                        UserPreference.user_id == int(uid),
                         UserPreference.key == "theme_mode",
                     ).first()
                     if pref and pref.value:
-                        self.set_theme(pref.value, p)
+                        self.set_theme(pref.value, p, persist=False)
                         return
         except Exception as ex:
             logger.debug("Could not load theme preference: %s", ex)
         if p:
-            self.set_theme(self._mode, p)
+            self.set_theme(self._mode, p, persist=False)
 
-    def set_theme(self, mode: str, page: Optional[ft.Page] = None) -> None:
+    def set_theme(self, mode: str, page: Optional[ft.Page] = None, *, persist: bool = True) -> None:
         """Set theme mode: LIGHT, DARK, or SYSTEM."""
-        self._mode = mode.upper()
-        p = page or self._page
+        from utils.session_context import is_multi_user_mode, resolve_active_user_id
+        normalized = mode.upper()
+        p = self._resolve_page(page)
 
-        is_dark_now = self.is_dark()
+        if p is not None:
+            data = p.data if isinstance(getattr(p, "data", None), dict) else {}
+            p.data = data
+            data["_leaksee_theme_mode"] = normalized
+        if not is_multi_user_mode():
+            self._mode = normalized
+            if p is not None:
+                self._page = p
+        elif p is None:
+            self._mode = normalized
+
+        is_dark_now = self.is_dark(p)
 
         if p:
-            if self._mode == "DARK":
+            if normalized == "DARK":
                 p.theme_mode = ft.ThemeMode.DARK
                 p.bgcolor = COLOR_BACKGROUND_DARK
-            elif self._mode == "LIGHT":
+            elif normalized == "LIGHT":
                 p.theme_mode = ft.ThemeMode.LIGHT
                 p.bgcolor = COLOR_BACKGROUND
             else:
                 p.theme_mode = ft.ThemeMode.SYSTEM
                 p.bgcolor = COLOR_BACKGROUND_DARK if is_dark_now else COLOR_BACKGROUND
 
-        # Persist theme preference in UserPreferences if available
-        try:
-            from database.database import get_session
-            from database.repositories.user_repository import UserRepository
-            with get_session() as session:
-                user = UserRepository(session).get_first_user()
-                if user:
-                    from database.models import UserPreference
-                    pref = session.query(UserPreference).filter(
-                        UserPreference.user_id == user.id,
-                        UserPreference.key == "theme_mode",
-                    ).first()
-                    if pref:
-                        pref.value = self._mode
-                    else:
-                        pref = UserPreference(user_id=user.id, key="theme_mode", value=self._mode)
-                        session.add(pref)
-                    session.commit()
-        except Exception as ex:
-            logger.debug("Could not persist theme preference: %s", ex)
+        # Persist theme preference in UserPreferences for active user only
+        if persist:
+            try:
+                from database.database import get_session
+                uid = resolve_active_user_id(page=p)
+                if uid is not None:
+                    with get_session() as session:
+                        from database.models import UserPreference
+                        pref = session.query(UserPreference).filter(
+                            UserPreference.user_id == int(uid),
+                            UserPreference.key == "theme_mode",
+                        ).first()
+                        if pref:
+                            pref.value = normalized
+                        else:
+                            pref = UserPreference(user_id=int(uid), key="theme_mode", value=normalized)
+                            session.add(pref)
+                        session.commit()
+            except Exception as ex:
+                logger.debug("Could not persist theme preference: %s", ex)
 
-        # Notify all active views
-        for listener in list(self._listeners):
+        # Notify active listeners (page-scoped in multi-user mode)
+        if is_multi_user_mode() and p is not None and isinstance(getattr(p, "data", None), dict):
+            listeners = list(p.data.get("_leaksee_theme_listeners", []))
+        else:
+            listeners = list(self._listeners)
+        for listener in listeners:
             try:
                 try:
                     listener(is_dark_now)

@@ -29,6 +29,14 @@ class CategoryRepository:
     def get_by_id(self, category_id: int) -> Optional[Category]:
         return self._session.get(Category, category_id)
 
+    def get_by_id_for_user(self, category_id: int, user_id: int) -> Optional[Category]:
+        """Fetch a category only if owned by the acting user."""
+        return (
+            self._session.query(Category)
+            .filter(Category.id == category_id, Category.user_id == user_id)
+            .first()
+        )
+
     def list_for_user(self, user_id: int, active_only: bool = True) -> List[Category]:
         """Return all categories for a user, eagerly loading subcategories."""
         q = (

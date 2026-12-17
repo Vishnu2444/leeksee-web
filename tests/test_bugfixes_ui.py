@@ -383,12 +383,21 @@ def test_home_income_breakdown_below_spending_breakdown(isolated_db):
     dash = DashboardView()
     ctrl = dash.build()
     dash.refresh()
-    all_texts = _collect_texts(ctrl)
+    dash_texts = _collect_texts(ctrl)
+    # Charts were moved cleanly to the dedicated Analytics tab
+    assert "Spending Breakdown" not in dash_texts
+    assert "Income Breakdown" not in dash_texts
+    assert "Recent Expenses" in dash_texts
+
+    from screens.analytics.charts_analytics_screen import ChartsAnalyticsView
+
+    analytics_charts = ChartsAnalyticsView()
+    ac_ctrl = analytics_charts.build()
+    analytics_charts.refresh()
+    all_texts = _collect_texts(ac_ctrl)
     assert "Spending Breakdown" in all_texts
     assert "Income Breakdown" in all_texts
-    assert all_texts.index("Spending Breakdown") < all_texts.index("Income Breakdown")
-    assert all_texts.index("Income Breakdown") < all_texts.index("Recent Expenses")
 
-    income_legend_texts = _collect_texts(dash._income_legend_column)
+    income_legend_texts = _collect_texts(analytics_charts._income_legend_column)
     assert "Salary" in income_legend_texts
     assert any("12,000.00" in t for t in income_legend_texts)

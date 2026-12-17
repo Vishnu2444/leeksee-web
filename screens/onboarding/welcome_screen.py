@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from typing import Callable, Optional
+from urllib.parse import quote
 
 import flet as ft
 
@@ -42,18 +43,24 @@ from config.settings import (
     PROFESSIONS,
 )
 from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, theme_manager
+from services.cloud_service import CloudService, resolve_app_origin
 from services.profile_service import ProfileService
+from utils.security import bot_protection, redact_secrets
+from utils.session_context import bind_page_user, resolve_active_user_id
 
 logger = logging.getLogger(__name__)
 
 
 class WelcomeView:
-    """Onboarding profile creation matching Google Stitch design."""
+    """Two-step onboarding (Step 1: Profile, Step 2: Sign In / Register)."""
 
     def __init__(self, on_complete: Callable[[], None]) -> None:
         self._profile_service = ProfileService()
+        self._cloud_service = CloudService()
         self._on_complete = on_complete
         self._page: Optional[ft.Page] = None
+        self._step: int = 1
+        self._created_user_id: Optional[int] = None
 
         # Form values
         self._selected_profession = None
@@ -287,6 +294,7 @@ class WelcomeView:
         self._build_curr_chips()
 
         # Step Indicator Header
+        step_label = "LEAKSEE · STEP 2 OF 2" if self._step == 2 else "LEAKSEE · STEP 1 OF 2"
         step_pill = ft.Container(
             bgcolor=c["glass_pill"],
             border=ft.Border.all(1, border_col),
@@ -300,10 +308,10 @@ class WelcomeView:
                         width=8,
                         height=8,
                         border_radius=4,
-                        bgcolor=COLOR_PRIMARY_CONTAINER,
+                        bgcolor=COLOR_EMERALD_ACCENT if self._step == 2 else COLOR_PRIMARY_CONTAINER,
                     ),
                     ft.Text(
-                        "LEAKSEE · STEP 1 OF 2",
+                        step_label,
                         size=11,
                         weight=ft.FontWeight.W_700,
                         color=c["primary"],
@@ -321,7 +329,7 @@ class WelcomeView:
         )
 
         progress_track = ft.ProgressBar(
-            value=0.5,
+            value=1.0 if self._step == 2 else 0.5,
             color=COLOR_PRIMARY_CONTAINER,
             bgcolor=COLOR_SURFACE_CONTAINER,
             bar_height=5,
@@ -402,13 +410,13 @@ class WelcomeView:
             ),
         )
 
-        # Main Action Button
+        # Main Action Button (Welcome Dashboard -> dedicated Login Page)
         continue_btn = ft.ElevatedButton(
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.CENTER,
                 spacing=8,
                 controls=[
-                    ft.Text("Continue to Dashboard", size=15, weight=ft.FontWeight.W_700),
+                    ft.Text("Continue to Google Sign-In", size=15, weight=ft.FontWeight.W_700),
                     ft.Icon(ft.Icons.ARROW_FORWARD, size=18),
                 ],
             ),
@@ -487,6 +495,24 @@ class WelcomeView:
             ],
         )
 
+        if self._step == 2:
+            card_controls = [
+                header_row,
+                progress_track,
+                ft.Container(height=4),
+                *self._build_step2_controls(c, text_col, sub_col, input_bg, border_col),
+            ]
+        else:
+            card_controls = [
+                header_row,
+                progress_track,
+                ft.Container(height=4),
+                title_section,
+                form_column,
+            ]
+
+        self._card_column = ft.Column(spacing=14, controls=card_controls)
+
         spatial_card = ft.Container(
             bgcolor=c["glass_card"],
             blur=SPATIAL_BLUR,
@@ -497,16 +523,7 @@ class WelcomeView:
             shadow=ft.BoxShadow(
                 spread_radius=0, blur_radius=28, color=c["spatial_shadow"], offset=ft.Offset(0, 10)
             ),
-            content=ft.Column(
-                spacing=14,
-                controls=[
-                    header_row,
-                    progress_track,
-                    ft.Container(height=4),
-                    title_section,
-                    form_column,
-                ],
-            ),
+            content=self._card_column,
         )
 
         scroll_view = ft.ListView(
@@ -528,6 +545,404 @@ class WelcomeView:
             content=scroll_view,
         )
         return self._main_container
+
+    def _build_step2_controls(
+        self,
+        c: dict,
+        text_col: str,
+        sub_col: str,
+        input_bg: str,
+        border_col: str,
+    ) -> list[ft.Control]:
+        """Build Step 2 of 2 UI: Account Sign In / Register (Email & Google OAuth PKCE)."""
+        uid = self._created_user_id or resolve_active_user_id(page=self._page)
+        sess = self._cloud_service.get_session_info(uid)
+        supa_url, supa_key = self._cloud_service.get_supabase_config(uid)
+        challenge_state = {"data": bot_protection.issue_challenge()}
+
+        email_field = ft.TextField(
+            label="Email Address",
+            hint_text="you@example.com",
+            value=sess.get("email") or "",
+            bgcolor=input_bg,
+            border_color=border_col,
+            focused_border_color=c["primary"],
+            border_radius=14,
+            dense=True,
+            text_style=ft.TextStyle(color=text_col, size=14),
+        )
+        pass_field = ft.TextField(
+            label="Password",
+            hint_text="Minimum 8 chars (letters & numbers)",
+            password=True,
+            can_reveal_password=True,
+            bgcolor=input_bg,
+            border_color=border_col,
+            focused_border_color=c["primary"],
+            border_radius=14,
+            dense=True,
+            text_style=ft.TextStyle(color=text_col, size=14),
+        )
+        bot_field = ft.TextField(
+            label=challenge_state["data"]["prompt"],
+            hint_text="Human check answer",
+            bgcolor=input_bg,
+            border_color=border_col,
+            focused_border_color=c["primary"],
+            border_radius=14,
+            dense=True,
+            text_style=ft.TextStyle(color=text_col, size=14),
+        )
+        url_field = ft.TextField(
+            label="Supabase URL",
+            value=supa_url,
+            bgcolor=input_bg,
+            border_color=border_col,
+            border_radius=14,
+            dense=True,
+            text_style=ft.TextStyle(color=text_col, size=13),
+        )
+        key_field = ft.TextField(
+            label="Supabase Public Anon Key",
+            value=supa_key,
+            password=True,
+            can_reveal_password=False,
+            bgcolor=input_bg,
+            border_color=border_col,
+            border_radius=14,
+            dense=True,
+            text_style=ft.TextStyle(color=text_col, size=13),
+        )
+        oauth_code_field = ft.TextField(
+            label="OAuth Code (if redirected manually)",
+            hint_text="Paste ?code=... or callback URL",
+            bgcolor=input_bg,
+            border_color=border_col,
+            border_radius=14,
+            dense=True,
+            text_style=ft.TextStyle(color=text_col, size=13),
+        )
+        status_txt = ft.Text(
+            f"Signed in as {sess['email']} ({sess['provider']})" if sess["signed_in"] else "Optional: Connect Cloud Sync or skip to continue offline.",
+            size=12,
+            weight=ft.FontWeight.W_600,
+            color=COLOR_EMERALD_ACCENT if sess["signed_in"] else sub_col,
+        )
+
+        def _refresh_bot() -> None:
+            challenge_state["data"] = bot_protection.issue_challenge()
+            bot_field.label = challenge_state["data"]["prompt"]
+            bot_field.value = ""
+
+        def _apply_cfg() -> None:
+            u = (url_field.value or "").strip()
+            k = (key_field.value or "").strip()
+            if u or k:
+                self._cloud_service.save_supabase_config(uid, u, k)
+
+        def _update_view() -> None:
+            if self._page:
+                try:
+                    self._page.update()
+                    return
+                except Exception:
+                    pass
+            try:
+                self._main_container.update()
+            except Exception:
+                pass
+
+        def _signin_click(ev) -> None:
+            try:
+                _apply_cfg()
+                res = self._cloud_service.sign_in_email(
+                    uid,
+                    email_field.value or "",
+                    pass_field.value or "",
+                    bot_token=challenge_state["data"]["token"],
+                    bot_answer=bot_field.value or "",
+                )
+                if res.get("user_id"):
+                    self._created_user_id = int(res["user_id"])
+                    bind_page_user(
+                        self._page,
+                        int(res["user_id"]),
+                        auth_uid=res.get("cloud_user_id"),
+                        email=res.get("email"),
+                    )
+                status_txt.value = f"Signed in as {res['email']}!"
+                status_txt.color = COLOR_EMERALD_ACCENT
+                self._on_complete()
+            except Exception as ex:
+                _refresh_bot()
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                _update_view()
+
+        def _register_click(ev) -> None:
+            try:
+                _apply_cfg()
+                res = self._cloud_service.sign_up_email(
+                    uid,
+                    email_field.value or "",
+                    pass_field.value or "",
+                    bot_token=challenge_state["data"]["token"],
+                    bot_answer=bot_field.value or "",
+                )
+                if res.get("signed_in"):
+                    if res.get("user_id"):
+                        self._created_user_id = int(res["user_id"])
+                        bind_page_user(
+                            self._page,
+                            int(res["user_id"]),
+                            auth_uid=res.get("cloud_user_id"),
+                            email=res.get("email"),
+                        )
+                    self._on_complete()
+                else:
+                    _refresh_bot()
+                    status_txt.value = res.get("message", "Confirmation required. Check your inbox.")
+                    status_txt.color = c["primary"]
+                    _update_view()
+            except Exception as ex:
+                _refresh_bot()
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                _update_view()
+
+        def _google_click(ev) -> None:
+            try:
+                _apply_cfg()
+                page_url = getattr(self._page, "url", None)
+                prep = self._cloud_service.prepare_google_oauth_state(uid, page_url=page_url)
+                origin = resolve_app_origin(page_url)
+                start_url = f"{origin}/auth/google/start?sid={quote(prep['state_token'], safe='')}"
+                if isinstance(self._page, ft.Page) and hasattr(self._page, "run_task"):
+                    async def _launch_async():
+                        try:
+                            launcher = ft.UrlLauncher()
+                            if hasattr(self._page, "services") and launcher not in self._page.services:
+                                self._page.services.append(launcher)
+                                self._page.update()
+                            await launcher.launch_url(start_url, web_only_window_name="_self")
+                        except Exception as lx:
+                            logger.warning("Onboarding UrlLauncher failed: %s", redact_secrets(str(lx)))
+                    self._page.run_task(_launch_async)
+                status_txt.value = "Redirecting to Google Sign-In... Complete OAuth or paste ?code= below."
+                status_txt.color = c["primary"]
+                _update_view()
+            except Exception as ex:
+                cfg_column.visible = True
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                _update_view()
+
+        def _verify_code_click(ev) -> None:
+            try:
+                _apply_cfg()
+                res = self._cloud_service.exchange_oauth_code(uid, oauth_code_field.value or "")
+                if res.get("user_id"):
+                    self._created_user_id = int(res["user_id"])
+                    bind_page_user(
+                        self._page,
+                        int(res["user_id"]),
+                        auth_uid=res.get("cloud_user_id"),
+                        email=res.get("email"),
+                    )
+                status_txt.value = f"Google connected: {res['email']}"
+                status_txt.color = COLOR_EMERALD_ACCENT
+                self._on_complete()
+            except Exception as ex:
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                _update_view()
+
+        def _back_click(ev) -> None:
+            self._step = 1
+            self._rebuild_card()
+
+        cfg_column = ft.Column(
+            spacing=8,
+            visible=False,
+            controls=[
+                ft.Text("Cloud Endpoint Setup (Supabase Public Anon Key)", size=11, weight=ft.FontWeight.W_600, color=sub_col),
+                url_field,
+                key_field,
+            ],
+        )
+
+        def _toggle_cfg(ev) -> None:
+            cfg_column.visible = not cfg_column.visible
+            _update_view()
+
+        return [
+            ft.Column(
+                spacing=6,
+                controls=[
+                    ft.Text("Sign In or Register", size=22, weight=ft.FontWeight.W_800, color=text_col),
+                    ft.Text(
+                        "Connect Email or Google to sync backups and restore across sessions, or skip to stay 100% local.",
+                        size=13,
+                        color=sub_col,
+                    ),
+                ],
+            ),
+            status_txt,
+            email_field,
+            pass_field,
+            bot_field,
+            ft.Row(
+                spacing=10,
+                controls=[
+                    ft.ElevatedButton(
+                        "Sign In",
+                        expand=True,
+                        height=46,
+                        bgcolor=COLOR_PRIMARY_CONTAINER,
+                        color=COLOR_ON_PRIMARY,
+                        on_click=_signin_click,
+                    ),
+                    ft.OutlinedButton(
+                        "Register",
+                        expand=True,
+                        height=46,
+                        on_click=_register_click,
+                    ),
+                ],
+            ),
+            ft.ElevatedButton(
+                "Continue with Google (OAuth PKCE)",
+                icon=ft.Icons.LOGIN,
+                height=46,
+                bgcolor=input_bg,
+                color=text_col,
+                on_click=_google_click,
+            ),
+            ft.Row(
+                spacing=6,
+                controls=[
+                    ft.Container(expand=True, content=oauth_code_field),
+                    ft.TextButton("Verify Code", on_click=_verify_code_click),
+                ],
+            ),
+            ft.TextButton("Configure Supabase URL & Key", on_click=_toggle_cfg),
+            cfg_column,
+            ft.Divider(height=8),
+            ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                controls=[
+                    ft.TextButton("← Back", on_click=_back_click),
+                    ft.ElevatedButton(
+                        content=ft.Row(
+                            spacing=6,
+                            tight=True,
+                            controls=[
+                                ft.Text("Continue to Dashboard", size=14, weight=ft.FontWeight.W_700),
+                                ft.Icon(ft.Icons.ARROW_FORWARD, size=16),
+                            ],
+                        ),
+                        bgcolor=COLOR_EMERALD_ACCENT,
+                        color="#FFFFFF",
+                        height=44,
+                        on_click=lambda ev: self._on_complete(),
+                    ),
+                ],
+            ),
+        ]
+
+    def _rebuild_card(self) -> None:
+        """Rebuild the welcome card when switching between Step 1 and Step 2."""
+        old_container = getattr(self, "_main_container", None)
+        rebuilt = self.build()
+        if old_container is not None:
+            old_container.content = rebuilt.content
+            self._main_container = old_container
+        if self._page:
+            try:
+                self._page.update()
+                return
+            except Exception:
+                pass
+        if old_container is not None:
+            try:
+                old_container.update()
+            except Exception:
+                pass
+
+    def _validate_and_create_profile(self):
+        """Validate Step 1 inputs and create (or update) the local User profile."""
+        name = (self._name_field.value or "").strip()
+        if not name:
+            self._error_text.value = "Please enter your name to continue."
+            self._error_text.visible = True
+            try:
+                self._error_text.update()
+            except Exception:
+                pass
+            return None
+
+        if not self._selected_profession:
+            self._error_text.value = "Please select your profession."
+            self._error_text.visible = True
+            try:
+                self._error_text.update()
+            except Exception:
+                pass
+            return None
+
+        prof = self._selected_profession
+        custom_prof = None
+        if prof in ("Others", "Other"):
+            custom_prof = (self._custom_prof_field.value or "").strip()
+            if not custom_prof:
+                self._error_text.value = "Please enter your custom profession."
+                self._error_text.visible = True
+                try:
+                    self._error_text.update()
+                except Exception:
+                    pass
+                return None
+            prof = "Other"
+
+        self._error_text.visible = False
+        if self._created_user_id:
+            existing = self._profile_service.get_user_by_id(self._created_user_id)
+            if existing:
+                return existing
+
+        user = self._profile_service.create_profile(
+            name=name,
+            profession=prof,
+            profession_custom=custom_prof,
+            currency=self._selected_currency or DEFAULT_CURRENCY,
+            monthly_income_str=(self._income_field.value or "").strip() or None,
+        )
+        self._created_user_id = user.id
+        bind_page_user(self._page, user.id, auth_uid=getattr(user, "auth_uid", None), email=getattr(user, "email", None))
+        city_val = (self._city_field.value or "").strip()
+        if city_val and hasattr(self._profile_service, "set_preference"):
+            self._profile_service.set_preference(user.id, "user_location", city_val)
+        age_val = (self._age_field.value or "").strip()
+        if age_val and hasattr(self._profile_service, "set_preference"):
+            self._profile_service.set_preference(user.id, "user_age", age_val)
+        return user
+
+    def _on_next_step(self, e) -> None:
+        """Advance from Step 1 (Profile Setup) to Step 2 (Sign In / Register)."""
+        try:
+            user = self._validate_and_create_profile()
+            if user is None:
+                return
+            self._step = 2
+            self._rebuild_card()
+        except Exception as ex:
+            logger.error("Failed to create profile before Step 2: %s", ex, exc_info=True)
+            self._error_text.value = f"Error: {ex}"
+            self._error_text.visible = True
+            try:
+                self._error_text.update()
+            except Exception:
+                pass
 
     def _on_skip(self, e) -> None:
         name = (self._name_field.value or "").strip()
@@ -553,6 +968,7 @@ class WelcomeView:
                     currency=self._selected_currency or DEFAULT_CURRENCY,
                     monthly_income_str=(self._income_field.value or "").strip() or None,
                 )
+                self._created_user_id = user.id
                 city_val = (self._city_field.value or "").strip()
                 if city_val and hasattr(self._profile_service, "set_preference"):
                     self._profile_service.set_preference(user.id, "user_location", city_val)
@@ -564,55 +980,10 @@ class WelcomeView:
         self._on_complete()
 
     def _on_submit(self, e) -> None:
-        name = (self._name_field.value or "").strip()
-        if not name:
-            self._error_text.value = "Please enter your name to continue."
-            self._error_text.visible = True
-            try:
-                self._error_text.update()
-            except Exception:
-                pass
-            return
-
-        if not self._selected_profession:
-            self._error_text.value = "Please select your profession."
-            self._error_text.visible = True
-            try:
-                self._error_text.update()
-            except Exception:
-                pass
-            return
-
-        prof = self._selected_profession
-        custom_prof = None
-        if prof in ("Others", "Other"):
-            custom_prof = (self._custom_prof_field.value or "").strip()
-            if not custom_prof:
-                self._error_text.value = "Please enter your custom profession."
-                self._error_text.visible = True
-                try:
-                    self._error_text.update()
-                except Exception:
-                    pass
-                return
-            prof = "Other"
-
         try:
-            user = self._profile_service.create_profile(
-                name=name,
-                profession=prof,
-                profession_custom=custom_prof,
-                currency=self._selected_currency or DEFAULT_CURRENCY,
-                monthly_income_str=(self._income_field.value or "").strip() or None,
-            )
-            city_val = (self._city_field.value or "").strip()
-            if city_val and hasattr(self._profile_service, "set_preference"):
-                self._profile_service.set_preference(user.id, "user_location", city_val)
-            age_val = (self._age_field.value or "").strip()
-            if age_val and hasattr(self._profile_service, "set_preference"):
-                self._profile_service.set_preference(user.id, "user_age", age_val)
-
-            self._on_complete()
+            user = self._validate_and_create_profile()
+            if user is not None:
+                self._on_complete()
         except Exception as ex:
             logger.error("Failed to create profile: %s", ex, exc_info=True)
             self._error_text.value = f"Error: {ex}"

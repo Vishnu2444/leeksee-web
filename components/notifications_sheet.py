@@ -160,10 +160,14 @@ def show_notifications_dialog(page: ft.Page, switch_to_tab: Optional[Callable[[i
         from config.settings import DEFAULT_CURRENCY, CURRENCY_SYMBOLS
         from database.models import TransactionType
 
+        from utils.session_context import get_session_user_id
+
         prof_service = ProfileService()
         txn_service = TransactionService()
-        user = prof_service.get_current_user()
-        user_id = user.id if user else 1
+        user_id = get_session_user_id(page)
+        user = prof_service.get_user_by_id(user_id) if user_id else None
+        if not user_id:
+            user_id = 0
         cur = user.currency if user and user.currency else DEFAULT_CURRENCY
         sym = CURRENCY_SYMBOLS.get(cur, "₹")
 

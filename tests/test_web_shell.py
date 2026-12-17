@@ -64,11 +64,26 @@ def test_spatial_web_shell_and_full_website_orientation():
     sidebar_panel = workspace_row.controls[0]
     app_container = workspace_row.controls[1]
 
+    # Layer 3: Radial dark mode transition wave overlay
+    radial_wave = stack.controls[3]
+    assert radial_wave.ignore_interactions is True
+
     # Full-website orientation on desktop: fluid expand=True workspace, visible sidebar, hidden mobile dock
     assert app_container.expand is True
     assert app_container.width is None
     assert sidebar_panel.visible is True
     assert sidebar_panel.width == 236
+
+    # Top-right universal bar contains the floating AI bubble and Liquid Theme Toggle
+    app_layout = app_container.content
+    status_bar = app_layout.controls[0]
+    right_cluster = status_bar.content.controls[1]
+    assert len(right_cluster.controls) == 2  # AI bubble + LiquidThemeToggle
+
+    # Center dock slot is Subscriptions
+    stitch_dock = app_layout.controls[2]
+    center_fab = stitch_dock.content.controls[2]
+    assert "Subscriptions" in (center_fab.tooltip or "")
 
     # Resizing to mobile browser viewport hides sidebar and enables mobile bottom dock
     page.width = 390

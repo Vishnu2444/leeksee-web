@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: leaksee-web
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py --headless
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: LEAKSEE_HEADLESS
+        value: "1"
+      - key: LEAKSEE_MULTI_USER
+        value: "true"
+      - key: LEAKSEE_FORCE_HTTPS
+        value: "false"
+      - key: LEAKSEE_GEMINI_MODEL
+        value: "gemini-4-carbon"
+      - key: LEAKSEE_LOG_LEVEL
+        value: "WARNING"
+      - key: LEAKSEE_DEBUG
+        value: "false"
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: LEAKSEE_APP_URL
+        sync: false
+      - key: LEAKSEE_ENCRYPTION_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

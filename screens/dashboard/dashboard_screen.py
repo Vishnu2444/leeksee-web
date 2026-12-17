@@ -63,6 +63,7 @@ from services.profile_service import ProfileService
 from services.transaction_service import TransactionService
 from utils.date_utils import date_range_this_month
 from utils.formatting import format_currency
+from utils.session_context import get_session_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -258,11 +259,11 @@ class DashboardView:
         default_desc = "Income" if is_income else "Expense"
         save_btn_label = "Save Income" if is_income else "Save Expense"
 
-        # Ensure current user is loaded
-        user = self._profile_service.get_current_user()
-        if user:
-            self._user = user
-        user_id = self._user.id if self._user else 1
+        # Ensure current user is loaded cleanly for this session
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            return
+        self._user = self._profile_service.get_user_by_id(user_id)
         currency = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
         curr_symbol = CURRENCY_SYMBOLS.get(currency, "₹")
 
@@ -794,80 +795,36 @@ class DashboardView:
                 spacing=6,
                 tight=True,
                 controls=[
-                    ft.Icon(ft.Icons.TRENDING_UP, color=c["secondary"], size=18),
+                    ft.Icon(ft.Icons.ANALYTICS_OUTLINED, color=c["secondary"], size=18),
                     ft.Text("Analytics", size=13, weight=ft.FontWeight.W_600, color=text_col),
                 ],
             ),
-            on_click=lambda e: self._switch_to_tab(3) if self._switch_to_tab else None,  # Analytics tab
+            on_click=lambda e: self._switch_to_tab(6) if self._switch_to_tab else None,  # Analytics tab
+        )
+
+        budget_btn = ft.Container(
+            bgcolor=card_bg,
+            blur=SPATIAL_BLUR,
+            border=ft.Border.all(1, border_col),
+            border_radius=20,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            animate=SPATIAL_ANIMATION,
+            ink=True,
+            content=ft.Row(
+                spacing=6,
+                tight=True,
+                controls=[
+                    ft.Icon(ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED, color=COLOR_EMERALD_ACCENT, size=18),
+                    ft.Text("Monthly Budget", size=13, weight=ft.FontWeight.W_600, color=text_col),
+                ],
+            ),
+            on_click=lambda e: self._switch_to_tab(7) if self._switch_to_tab else None,  # Monthly Budget tab
         )
 
         quick_actions_row = ft.Row(
             scroll=ft.ScrollMode.HIDDEN,
             spacing=10,
-            controls=[add_btn, add_income_btn, cat_btn, analytics_btn],
-        )
-
-        def _build_breakdown_card(
-            title: str,
-            badge_color: str,
-            legend_col: ft.Column,
-            donut_ctrl: ft.Container,
-        ) -> ft.Container:
-            return ft.Container(
-                bgcolor=card_bg,
-                blur=SPATIAL_BLUR,
-                border=ft.Border.all(1, border_col),
-                border_radius=24,
-                padding=ft.Padding.all(20),
-                animate=SPATIAL_ANIMATION,
-                shadow=ft.BoxShadow(
-                    spread_radius=0,
-                    blur_radius=24,
-                    color=c["spatial_shadow"],
-                    offset=ft.Offset(0, 6),
-                ),
-                content=ft.Column(
-                    spacing=14,
-                    controls=[
-                        ft.Row(
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            controls=[
-                                ft.Text(title, size=16, weight=ft.FontWeight.W_700, color=text_col),
-                                ft.Text("Monthly", size=13, weight=ft.FontWeight.W_600, color=badge_color),
-                            ],
-                        ),
-                        ft.Row(
-                            spacing=12,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                            controls=[
-                                ft.Container(expand=6, content=legend_col),
-                                ft.Container(expand=5, content=donut_ctrl),
-                            ],
-                        ),
-                    ],
-                ),
-            )
-
-        breakdown_card = _build_breakdown_card(
-            "Spending Breakdown",
-            c["primary"],
-            self._legend_column,
-            self._donut_container,
-        )
-        income_breakdown_card = _build_breakdown_card(
-            "Income Breakdown",
-            COLOR_EMERALD_ACCENT,
-            self._income_legend_column,
-            self._income_donut_container,
-        )
-
-        breakdowns_grid = ft.ResponsiveRow(
-            spacing=16,
-            run_spacing=16,
-            controls=[
-                ft.Container(col={"xs": 12, "lg": 6}, content=breakdown_card),
-                ft.Container(col={"xs": 12, "lg": 6}, content=income_breakdown_card),
-            ],
+            controls=[add_btn, add_income_btn, cat_btn, analytics_btn, budget_btn],
         )
 
         # Recent Expenses Section
@@ -918,7 +875,6 @@ class DashboardView:
             controls=[
                 hero_card,
                 quick_actions_row,
-                breakdowns_grid,
                 recent_panel,
                 ft.Container(height=28),
             ],
@@ -936,8 +892,10 @@ class DashboardView:
     def refresh(self) -> None:
         """Load database records and update all dashboard widgets."""
         try:
-            self._user = self._profile_service.get_current_user()
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page)
+            if not user_id:
+                return
+            self._user = self._profile_service.get_user_by_id(user_id)
             user_name = self._user.name if self._user and self._user.name else ""
             profession = self._user.profession if self._user and self._user.profession else ""
             currency = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY

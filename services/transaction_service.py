@@ -113,11 +113,19 @@ class TransactionService:
     # Read
     # ------------------------------------------------------------------
 
-    def get_transaction(self, transaction_id: int) -> Optional[Transaction]:
-        """Fetch a single transaction by ID, or None."""
+    def get_transaction(
+        self,
+        transaction_id: int,
+        user_id: Optional[int] = None,
+    ) -> Optional[Transaction]:
+        """Fetch a single transaction by ID (optionally scoped to user_id), or None."""
         with get_session() as session:
             repo = TransactionRepository(session)
-            txn = repo.get_by_id(transaction_id)
+            txn = (
+                repo.get_by_id_for_user(transaction_id, user_id)
+                if user_id is not None
+                else repo.get_by_id(transaction_id)
+            )
             if txn is not None:
                 session.expunge(txn)
             return txn

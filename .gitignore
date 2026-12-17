@@ -1,6 +1,10 @@
 # Environment & Secrets
 .env
 *.env
+!.env.example
+*.key
+.leaksee_master.key
+leaksee_offloaded_archive.json
 
 # Python
 __pycache__/

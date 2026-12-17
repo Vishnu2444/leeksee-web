@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import re
 import sqlite3
 from contextlib import contextmanager
 from typing import Generator
@@ -24,9 +25,9 @@ from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from config.settings import DATABASE_PATH, DATABASE_URL
+from config.settings import DATABASE_PATH, DATABASE_URL, IS_POSTGRES
 from database.models import Base
-from utils.storage import StorageError
+from utils.storage import StorageError, is_postgresql_url
 
 logger = logging.getLogger(__name__)
 
@@ -40,20 +41,28 @@ class DatabaseCorruptionError(RuntimeError):
 # Engine
 # ---------------------------------------------------------------------------
 
-def _create_app_engine() -> Engine:
+def _create_app_engine(db_url: str = DATABASE_URL) -> Engine:
     """
-    Create and configure the SQLAlchemy engine.
+    Create and configure the SQLAlchemy engine for either:
+    - Supabase PostgreSQL (connection pooling, pre-ping, SSL)
+    - Local SQLite (check_same_thread=False, PRAGMA foreign_keys/WAL)
+    """
+    if is_postgresql_url(db_url):
+        return create_engine(
+            db_url,
+            pool_pre_ping=True,
+            pool_size=5,
+            max_overflow=10,
+            pool_recycle=300,
+            echo=False,
+        )
 
-    SQLite-specific:
-    - check_same_thread=False  — required for SQLite with multi-thread access.
-    - PRAGMA foreign_keys=ON   — SQLite disables FK enforcement by default.
-    """
-    # Ensure parent directory exists before creating engine
+    # SQLite: ensure parent directory exists before creating engine
     if DATABASE_PATH.parent and not DATABASE_PATH.parent.exists():
         DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     engine = create_engine(
-        DATABASE_URL,
+        db_url,
         connect_args={"check_same_thread": False},
         echo=False,  # Set to True for SQL debug output (never in production).
     )
@@ -78,7 +87,9 @@ _SessionFactory: sessionmaker[Session] = sessionmaker(bind=_engine, expire_on_co
 # ---------------------------------------------------------------------------
 
 def _create_startup_backup() -> None:
-    """Create a transactionally consistent backup before applying migrations."""
+    """Create a transactionally consistent SQLite backup before applying migrations."""
+    if _engine.dialect.name != "sqlite":
+        return
     if not DATABASE_PATH.exists() or DATABASE_PATH.stat().st_size == 0:
         return
     backup_path = DATABASE_PATH.parent / "leaksee_auto_backup.db"
@@ -88,6 +99,22 @@ def _create_startup_backup() -> None:
                 src_conn.backup(dst_conn)
     except Exception as exc:
         logger.warning("Could not create startup safety backup: %s", exc)
+
+
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_WAL_CHECKPOINT_STATEMENTS = {
+    "PASSIVE": "PRAGMA wal_checkpoint(PASSIVE)",
+    "FULL": "PRAGMA wal_checkpoint(FULL)",
+    "RESTART": "PRAGMA wal_checkpoint(RESTART)",
+    "TRUNCATE": "PRAGMA wal_checkpoint(TRUNCATE)",
+}
+
+
+def _safe_sql_identifier(name: str) -> str:
+    """Validate SQLite table/column identifiers used in schema migrations."""
+    if not _SAFE_IDENTIFIER_RE.match(name or ""):
+        raise ValueError(f"Unsafe SQL identifier: {name!r}")
+    return name
 
 
 def _ensure_schema_migrations(engine: Engine) -> None:
@@ -102,17 +129,21 @@ def _ensure_schema_migrations(engine: Engine) -> None:
         for table in Base.metadata.sorted_tables:
             if table.name not in existing_tables:
                 continue
-            existing_cols = {col["name"] for col in inspector.get_columns(table.name)}
+            table_name = _safe_sql_identifier(table.name)
+            existing_cols = {col["name"] for col in inspector.get_columns(table_name)}
             for column in table.columns:
                 if column.name in existing_cols:
                     continue
+                col_name = _safe_sql_identifier(column.name)
                 col_type = column.type.compile(dialect=engine.dialect)
+                if not re.match(r"^[A-Za-z0-9_\s(),]+$", str(col_type)):
+                    raise ValueError(f"Unsafe column type during migration: {col_type!r}")
                 if not column.nullable and column.default is None:
                     # SQLite requires a default when adding NOT NULL columns.
                     logger.warning(
                         "Skipping non-nullable column %s.%s without default during auto-migration",
-                        table.name,
-                        column.name,
+                        table_name,
+                        col_name,
                     )
                     continue
                 null_sql = "NULL" if column.nullable else "NOT NULL"
@@ -120,7 +151,10 @@ def _ensure_schema_migrations(engine: Engine) -> None:
                 if not column.nullable and column.default is not None and not callable(column.default.arg):
                     val = column.default.arg
                     if isinstance(val, bool):
-                        default_sql = f" DEFAULT {1 if val else 0}"
+                        if engine.dialect.name == "postgresql":
+                            default_sql = f" DEFAULT {'TRUE' if val else 'FALSE'}"
+                        else:
+                            default_sql = f" DEFAULT {1 if val else 0}"
                     elif isinstance(val, (int, float)):
                         default_sql = f" DEFAULT {val}"
                     elif isinstance(val, str):
@@ -128,17 +162,20 @@ def _ensure_schema_migrations(engine: Engine) -> None:
                         default_sql = f" DEFAULT '{escaped}'"
                     else:
                         null_sql = "NULL"
-                stmt = f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {col_type} {null_sql}{default_sql}'
+                stmt = f'ALTER TABLE "{table_name}" ADD COLUMN "{col_name}" {col_type} {null_sql}{default_sql}'
                 conn.execute(text(stmt))
-                logger.info("Auto-migrated missing column %s.%s", table.name, column.name)
+                logger.info("Auto-migrated missing column %s.%s", table_name, col_name)
 
 
 def _checkpoint_wal(mode: str = "PASSIVE") -> None:
     """Flush SQLite WAL frames into the main database file."""
+    if _engine.dialect.name != "sqlite":
+        return
+    pragma_stmt = _WAL_CHECKPOINT_STATEMENTS.get(mode.upper(), _WAL_CHECKPOINT_STATEMENTS["PASSIVE"])
     try:
         if DATABASE_PATH.exists():
             with _engine.connect() as conn:
-                conn.execute(text(f"PRAGMA wal_checkpoint({mode})"))
+                conn.execute(text(pragma_stmt))
     except Exception:
         pass
 
@@ -150,34 +187,34 @@ def init_db() -> None:
     """
     Create all tables if they do not already exist and run idempotent migrations.
 
-    Safe to call on every application startup — uses CREATE TABLE IF NOT EXISTS
-    semantics via SQLAlchemy's create_all() plus non-destructive column migration.
-
-    Hardened:
-    - Verifies directory exists and is writable.
-    - If database exists, verifies PRAGMA integrity_check rather than silently overwriting.
-    - Creates a consistent pre-migration safety backup when existing data is present.
+    Supports both PostgreSQL (Supabase) and local SQLite cleanly.
     """
     try:
-        # 1. Verify parent directory
-        if not DATABASE_PATH.parent.exists():
-            DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        if _engine.dialect.name == "sqlite":
+            # 1. Verify parent directory
+            if not DATABASE_PATH.parent.exists():
+                DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-        # 2. If database exists and is non-empty, verify integrity & back up
-        if DATABASE_PATH.exists() and DATABASE_PATH.stat().st_size > 0:
+            # 2. If SQLite database exists and is non-empty, verify integrity & back up
+            if DATABASE_PATH.exists() and DATABASE_PATH.stat().st_size > 0:
+                with _engine.connect() as conn:
+                    result = conn.execute(text("PRAGMA integrity_check")).fetchone()
+                    if result and result[0] != "ok":
+                        error_msg = f"Database integrity check failed: {result[0]}"
+                        logger.critical(error_msg)
+                        raise DatabaseCorruptionError(error_msg)
+                _checkpoint_wal("PASSIVE")
+                _create_startup_backup()
+        else:
+            # PostgreSQL connectivity pre-check
             with _engine.connect() as conn:
-                result = conn.execute(text("PRAGMA integrity_check")).fetchone()
-                if result and result[0] != "ok":
-                    error_msg = f"Database integrity check failed: {result[0]}"
-                    logger.critical(error_msg)
-                    raise DatabaseCorruptionError(error_msg)
-            _checkpoint_wal("PASSIVE")
-            _create_startup_backup()
+                conn.execute(text("SELECT 1"))
 
         # 3. Idempotent table creation & non-destructive column migrations
         Base.metadata.create_all(_engine)
         _ensure_schema_migrations(_engine)
-        logger.info("Database initialised at %s", DATABASE_URL)
+        dialect_label = "PostgreSQL" if IS_POSTGRES or _engine.dialect.name == "postgresql" else DATABASE_URL
+        logger.info("Database initialised (%s)", dialect_label)
     except DatabaseCorruptionError:
         raise
     except Exception as exc:

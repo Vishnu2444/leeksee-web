@@ -9,27 +9,32 @@ hard-coded.
 from __future__ import annotations
 
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from utils.storage import get_data_dir, get_database_path, get_database_url
+from utils.storage import get_data_dir, get_database_path, get_database_url, is_postgresql_url
 
 # ---------------------------------------------------------------------------
-# Paths
+# Paths & Environment (load .env before resolving storage/DB URLs)
 # ---------------------------------------------------------------------------
 
 BASE_DIR: Path = Path(__file__).resolve().parent.parent
-DATA_DIR: Path = get_data_dir()
-DATABASE_PATH: Path = get_database_path()
-ASSETS_DIR: Path = BASE_DIR / "assets"
-
-# ---------------------------------------------------------------------------
-# Environment
-# ---------------------------------------------------------------------------
-
 load_dotenv(BASE_DIR / ".env")
+
+ASSETS_DIR: Path = BASE_DIR / "assets"
+DATABASE_URL: str = get_database_url()
+IS_POSTGRES: bool = is_postgresql_url(DATABASE_URL)
+IS_PRODUCTION: bool = bool(os.getenv("RENDER")) or IS_POSTGRES
+IS_MULTI_USER: bool = (
+    (os.getenv("LEAKSEE_MULTI_USER") or "").strip().lower() in {"1", "true", "yes", "on"}
+    or IS_PRODUCTION
+)
+
+DATA_DIR: Path = get_data_dir() if not IS_POSTGRES else (BASE_DIR / "data")
+DATABASE_PATH: Path = get_database_path() if not IS_POSTGRES else (DATA_DIR / "leaksee.db")
 
 DEBUG: bool = (os.getenv("LEAKSEE_DEBUG") or os.getenv("SPENDORA_DEBUG", "false")).lower() == "true"
 LOG_LEVEL: str = os.getenv("LEAKSEE_LOG_LEVEL") or os.getenv("SPENDORA_LOG_LEVEL", "WARNING")
@@ -37,11 +42,26 @@ LOG_LEVEL: str = os.getenv("LEAKSEE_LOG_LEVEL") or os.getenv("SPENDORA_LOG_LEVEL
 # AI API keys — loaded from environment, NEVER hard-coded.
 GEMINI_API_KEY: str | None = os.getenv("GEMINI_API_KEY")
 
-# ---------------------------------------------------------------------------
-# Database
-# ---------------------------------------------------------------------------
+# App Version & OTA Update Config
+APP_VERSION: str = "1.0.2"
+GITHUB_REPO: str = os.getenv("LEAKSEE_GITHUB_REPO", "Vishnu2444/leeksee-web")
 
-DATABASE_URL: str = get_database_url()
+def _normalize_supabase_url(raw_url: str) -> str:
+    cleaned = (raw_url or "").strip().rstrip("/")
+    m = re.match(r"^https?://supabase\.com/dashboard/project/([a-z0-9-]+)(?:/.*)?$", cleaned, re.IGNORECASE)
+    if m:
+        return f"https://{m.group(1)}.supabase.co"
+    return cleaned
+
+
+# Cloud Account & Backup (Supabase Auth + PostgREST)
+SUPABASE_URL: str = _normalize_supabase_url(os.getenv("SUPABASE_URL") or "")
+SUPABASE_ANON_KEY: str = (os.getenv("SUPABASE_ANON_KEY") or "").strip()
+APP_BASE_URL: str = (
+    os.getenv("LEAKSEE_APP_URL")
+    or os.getenv("RENDER_EXTERNAL_URL")
+    or "http://127.0.0.1:8550"
+).strip().rstrip("/")
 
 # ---------------------------------------------------------------------------
 # Money / Currency

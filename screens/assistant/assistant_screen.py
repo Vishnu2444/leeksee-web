@@ -55,6 +55,7 @@ from services.calculation_service import CalculationService
 from services.profile_service import ProfileService
 from utils.date_utils import date_range_this_month, month_label, today
 from utils.formatting import format_currency
+from utils.session_context import get_session_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +460,7 @@ class AssistantView:
     def _confirm_candidate(self, candidate_data: Dict[str, Any]) -> None:
         """Confirm candidate and commit transaction to database."""
         try:
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page, self._user, require=True)
             txn = self._ai_service.confirm_transaction(candidate_data, user_id=user_id)
             self._add_ai_message(
                 f"✅ **Confirmed & Recorded!** Successfully persisted {candidate_data.get('transaction_type', 'EXPENSE').title()} "
@@ -994,7 +995,10 @@ class AssistantView:
             if hasattr(self, "_live_time_text") and self._live_time_text:
                 self._live_time_text.value = clock_service.format_short_status()
 
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page)
+            if not user_id:
+                return
+            self._user = self._profile_service.get_user_by_id(user_id)
             curr = self._user.currency if self._user and self._user.currency else DEFAULT_CURRENCY
             start_cur, end_cur = date_range_this_month()
             m_label = month_label(today())

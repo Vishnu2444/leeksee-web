@@ -37,10 +37,12 @@ import re
 import shutil
 from datetime import date, datetime, time
 from typing import Callable, Optional, Union
+from urllib.parse import quote
 
 import flet as ft
 
 from config.settings import (
+    APP_VERSION,
     COLOR_BACKGROUND,
     COLOR_CORAL_ACCENT,
     COLOR_EMERALD_ACCENT,
@@ -61,16 +63,21 @@ from config.settings import (
     COLOR_SURFACE_CONTAINER,
     COLOR_SURFACE_LOW,
     CURRENCY_SYMBOLS,
-    DEFAULT_CURRENCY,
     DATABASE_PATH,
+    DEFAULT_CURRENCY,
+    IS_POSTGRES,
 )
 from config.theme_manager import SPATIAL_ANIMATION, SPATIAL_BLUR, ThemeMode, theme_manager
 from database.models import Category, TransactionType, User
 from services.calculation_service import CalculationService
 from services.category_service import CategoryService
 from services.clock_service import clock_service
+from services.cloud_service import CloudService, resolve_app_origin
 from services.profile_service import ProfileService
 from services.transaction_service import TransactionService
+from services.update_service import UpdateService
+from utils.security import bot_protection, mask_secret, redact_secrets, resolve_safe_export_path
+from utils.session_context import bind_page_user, get_session_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +94,8 @@ class PersonalizationView:
         self._category_service = CategoryService()
         self._transaction_service = TransactionService()
         self._calculation_service = CalculationService()
+        self._cloud_service = CloudService()
+        self._update_service = UpdateService()
         self._user: Optional[User] = None
         self._page: Optional[ft.Page] = None
         self._switch_to_tab = switch_to_tab
@@ -107,6 +116,14 @@ class PersonalizationView:
         self._daily_check_text = ft.Text("8:00 PM", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._daily_check_subtitle_text = ft.Text("Smart evening notification", size=11, color=COLOR_OUTLINE)
         self._cloud_sync_time_text = ft.Text("Last synced today, 10:45 AM", size=11, color=COLOR_OUTLINE)
+        self._cloud_account_subtitle = ft.Text("Continue with Google to sync", size=11, color=COLOR_OUTLINE)
+        self._cloud_account_pill = ft.Text("Google Sign-In", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
+        self._login_action_title = ft.Text("Continue with Google", size=14, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
+        self._login_action_icon = ft.Icon(ft.Icons.ACCOUNT_CIRCLE, color=COLOR_PRIMARY, size=18)
+        self._storage_opt_subtitle = ft.Text("Offload old entries & reclaim DB storage", size=11, color=COLOR_OUTLINE)
+        self._storage_opt_pill = ft.Text("0 KB", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
+        self._ota_subtitle = ft.Text(f"Current version v{APP_VERSION}", size=11, color=COLOR_OUTLINE)
+        self._ota_pill = ft.Text("Check", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._export_path_pill_text = ft.Text("data/", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._export_path_subtitle_text = ft.Text("Saved to project data/ folder", size=11, color=COLOR_OUTLINE)
         self._file_picker = ft.FilePicker(on_result=self._on_file_picker_result)
@@ -257,7 +274,9 @@ class PersonalizationView:
 
     def _on_switch_toggle(self, pref_key: str, label: str, e) -> None:
         val = e.control.value
-        user_id = self._user.id if self._user else 1
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            return
         try:
             self._profile_service.set_preference(user_id, pref_key, "true" if val else "false")
             status = "enabled" if val else "disabled"
@@ -280,7 +299,9 @@ class PersonalizationView:
         if not self._page:
             return
 
-        user_id = self._user.id if self._user else 1
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            return
         cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
         sym = CURRENCY_SYMBOLS.get(cur, "₹")
 
@@ -859,33 +880,574 @@ class PersonalizationView:
                 pass
 
     def _on_cloud_sync_click(self, e=None) -> None:
-        """Performs a real backup snapshot and updates sync timestamp."""
+        """Performs a real backup snapshot (local + Supabase Cloud when signed in) and updates sync timestamp."""
         try:
             now_str = datetime.now().strftime("today, %I:%M %p")
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return
             self._profile_service.set_preference(user_id, "last_cloud_sync_timestamp", now_str)
             self._cloud_sync_time_text.value = f"Last synced {now_str}"
 
-            # Create backup snapshot in data directory
-            os.makedirs("data", exist_ok=True)
-            backup_path = os.path.abspath(os.path.join("data", "leaksee_cloud_sync_backup.db"))
-            if DATABASE_PATH.exists():
+            # Create local SQLite snapshot only when running SQLite locally
+            if not IS_POSTGRES and DATABASE_PATH.exists():
+                os.makedirs("data", exist_ok=True)
+                backup_path = os.path.abspath(os.path.join("data", "leaksee_cloud_sync_backup.db"))
                 shutil.copy2(DATABASE_PATH, backup_path)
+
+            # Also upload full snapshot to Supabase Cloud if signed in
+            cloud_msg = "Cloud backup complete! 100% ledger entries backed up."
+            sess = self._cloud_service.get_session_info(user_id)
+            if sess["configured"] and sess["signed_in"]:
+                res = self._cloud_service.backup_to_cloud(user_id)
+                cloud_msg = (
+                    f"Synced to Supabase Cloud ({res['transactions']} txns, "
+                    f"{res['subscriptions']} subs)!"
+                )
 
             if self._page:
                 try:
                     self._cloud_sync_time_text.update()
                 except Exception:
                     pass
-            self._show_snackbar("Cloud backup complete! 100% ledger entries backed up.", COLOR_EMERALD_ACCENT)
+            self._show_snackbar(cloud_msg, COLOR_EMERALD_ACCENT)
         except Exception as ex:
             logger.error("Failed to sync: %s", ex, exc_info=True)
             self._show_snackbar(f"Sync failed: {ex}", COLOR_ERROR)
 
+    def _open_cloud_account_dialog(self, e=None) -> None:
+        """Open Cloud Account (Email & Google OAuth PKCE) + Cloud Backup/Restore dialog."""
+        if not self._page:
+            return
+        c = theme_manager.get_colors()
+        user_id = get_session_user_id(self._page, self._user)
+        sess = self._cloud_service.get_session_info(user_id)
+        supa_url, supa_key = self._cloud_service.get_supabase_config(user_id)
+
+        email_field = ft.TextField(label="Email", value=sess.get("email") or "", dense=True, border_radius=12)
+        pass_field = ft.TextField(label="Password", password=True, can_reveal_password=True, dense=True, border_radius=12)
+        oauth_code_field = ft.TextField(
+            label="OAuth Code (if redirected manually)",
+            hint_text="Paste ?code=... from callback URL",
+            dense=True,
+            border_radius=12,
+        )
+        challenge_state = {"data": bot_protection.issue_challenge()}
+        bot_answer_field = ft.TextField(
+            label=challenge_state["data"]["prompt"],
+            hint_text="Human verification answer",
+            dense=True,
+            border_radius=12,
+        )
+
+        def _refresh_bot_challenge() -> None:
+            challenge_state["data"] = bot_protection.issue_challenge()
+            bot_answer_field.label = challenge_state["data"]["prompt"]
+            bot_answer_field.value = ""
+
+        url_field = ft.TextField(label="Supabase URL", value=supa_url, dense=True, border_radius=12)
+        key_field = ft.TextField(
+            label="Supabase Public Anon Key",
+            value=supa_key,
+            hint_text=mask_secret(supa_key) if supa_key else "sb_publishable_... / anon JWT",
+            password=True,
+            can_reveal_password=False,
+            dense=True,
+            border_radius=12,
+        )
+        google_cid_existing, _ = self._cloud_service.get_google_oauth_client(user_id)
+        google_cid_field = ft.TextField(
+            label="Google OAuth Client ID (optional, if not using Supabase)",
+            hint_text="...apps.googleusercontent.com",
+            value=google_cid_existing,
+            dense=True,
+            border_radius=12,
+        )
+        status_txt = ft.Text(
+            f"Signed in as {sess['email']} ({sess['provider']})" if sess["signed_in"] else "Not signed in — Register or Sign In with Email/Google",
+            size=12,
+            weight=ft.FontWeight.W_600,
+            color=COLOR_EMERALD_ACCENT if sess["signed_in"] else c["on_surface_variant"],
+        )
+
+        cloud_cfg_box = ft.Column(
+            spacing=8,
+            visible=False,
+            controls=[
+                ft.Text("Cloud / Google Setup (add Supabase OR Google Client ID)", size=11, weight=ft.FontWeight.W_700, color=c["on_surface_variant"]),
+                url_field,
+                key_field,
+                google_cid_field,
+            ],
+        )
+
+        def _toggle_cloud_cfg(ev=None):
+            cloud_cfg_box.visible = not cloud_cfg_box.visible
+            try:
+                dialog.update()
+            except Exception:
+                pass
+
+        def _close(ev=None):
+            dialog.open = False
+            try:
+                self._page.update()
+            except Exception:
+                pass
+
+        def _save_optional_cloud_fields() -> None:
+            raw_url = (url_field.value or "").strip()
+            raw_key = (key_field.value or "").strip()
+            raw_gcid = (google_cid_field.value or "").strip()
+            if raw_url or raw_key:
+                self._cloud_service.save_supabase_config(user_id, raw_url, raw_key)
+            if raw_gcid:
+                self._cloud_service.save_google_oauth_client(user_id, raw_gcid)
+
+        def _apply_supabase_fields_if_provided() -> None:
+            _save_optional_cloud_fields()
+
+        def _save_cfg(ev):
+            try:
+                _save_optional_cloud_fields()
+                status_txt.value = "Cloud configuration saved."
+                status_txt.color = COLOR_EMERALD_ACCENT
+                self.refresh()
+                try:
+                    dialog.update()
+                except Exception:
+                    pass
+            except Exception as ex:
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                try:
+                    status_txt.update()
+                except Exception:
+                    pass
+
+        def _email_signin(ev):
+            try:
+                _save_optional_cloud_fields()
+                res = self._cloud_service.sign_in_email(
+                    user_id,
+                    email_field.value or "",
+                    pass_field.value or "",
+                    bot_token=challenge_state["data"]["token"],
+                    bot_answer=bot_answer_field.value or "",
+                )
+                _close()
+                self.refresh()
+                self._show_snackbar(f"Signed in as {res['email']}", COLOR_EMERALD_ACCENT)
+            except Exception as ex:
+                _refresh_bot_challenge()
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                try:
+                    dialog.update()
+                except Exception:
+                    pass
+
+        def _email_signup(ev):
+            try:
+                _save_optional_cloud_fields()
+                res = self._cloud_service.sign_up_email(
+                    user_id,
+                    email_field.value or "",
+                    pass_field.value or "",
+                    bot_token=challenge_state["data"]["token"],
+                    bot_answer=bot_answer_field.value or "",
+                )
+                if res.get("signed_in"):
+                    _close()
+                    self.refresh()
+                    self._show_snackbar(f"Account created & signed in as {res['email']}", COLOR_EMERALD_ACCENT)
+                else:
+                    _refresh_bot_challenge()
+                    status_txt.value = res.get("message", "Confirmation required.")
+                    status_txt.color = c["primary"]
+                    try:
+                        dialog.update()
+                    except Exception:
+                        pass
+            except Exception as ex:
+                _refresh_bot_challenge()
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                try:
+                    dialog.update()
+                except Exception:
+                    pass
+
+        def _launch_external_url(target_url: str) -> None:
+            if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
+                return
+
+            async def _launch_async():
+                try:
+                    launcher = ft.UrlLauncher()
+                    if hasattr(self._page, "services") and launcher not in self._page.services:
+                        self._page.services.append(launcher)
+                        self._page.update()
+                    await launcher.launch_url(target_url, web_only_window_name="_self")
+                except Exception as launch_ex:
+                    logger.warning("UrlLauncher failed: %s", redact_secrets(str(launch_ex)))
+
+            self._page.run_task(_launch_async)
+
+        def _google_oauth(ev):
+            try:
+                _save_optional_cloud_fields()
+                page_url = getattr(self._page, "url", None)
+                auth_url = self._cloud_service.start_google_oauth(user_id, page_url=page_url)
+                _launch_external_url(auth_url)
+                status_txt.value = (
+                    "Redirecting to Google Sign-In... If your browser stays here, "
+                    "complete sign-in or paste the ?code= / callback URL below."
+                )
+                status_txt.color = c["primary"]
+                try:
+                    status_txt.update()
+                except Exception:
+                    pass
+            except Exception as ex:
+                cloud_cfg_box.visible = True
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                try:
+                    dialog.update()
+                except Exception:
+                    pass
+
+        def _exchange_code(ev):
+            try:
+                _apply_supabase_fields_if_provided()
+                res = self._cloud_service.exchange_oauth_code(user_id, oauth_code_field.value or "")
+                _close()
+                self.refresh()
+                self._show_snackbar(f"Google account connected: {res['email']}", COLOR_EMERALD_ACCENT)
+            except Exception as ex:
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                try:
+                    status_txt.update()
+                except Exception:
+                    pass
+
+        def _cloud_restore(ev):
+            try:
+                counts = self._cloud_service.restore_from_cloud(user_id)
+                _close()
+                self.refresh()
+                self._show_snackbar(
+                    f"Restored {counts['transactions']} txns, {counts['subscriptions']} subs, {counts['categories']} categories!",
+                    COLOR_EMERALD_ACCENT,
+                )
+            except Exception as ex:
+                status_txt.value = redact_secrets(str(ex))
+                status_txt.color = COLOR_ERROR
+                try:
+                    status_txt.update()
+                except Exception:
+                    pass
+
+        def _cloud_signout(ev):
+            self._cloud_service.sign_out(user_id)
+            _close()
+            self.refresh()
+            self._show_snackbar("Signed out of Cloud Account.", c["primary"])
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Cloud Account & Sync", weight=ft.FontWeight.W_800),
+            content=ft.Container(
+                width=430,
+                content=ft.Column(
+                    tight=True,
+                    scroll=ft.ScrollMode.AUTO,
+                    spacing=10,
+                    controls=[
+                        status_txt,
+                        email_field,
+                        pass_field,
+                        bot_answer_field,
+                        ft.Row(
+                            spacing=8,
+                            controls=[
+                                ft.ElevatedButton("Sign In", expand=True, bgcolor=c["primary_container"], color="#FFFFFF", on_click=_email_signin),
+                                ft.OutlinedButton("Register", expand=True, on_click=_email_signup),
+                            ],
+                        ),
+                        ft.ElevatedButton(
+                            "Continue with Google (OAuth PKCE)",
+                            icon=ft.Icons.LOGIN,
+                            bgcolor=c["glass_pill"],
+                            color=c["on_surface"],
+                            on_click=_google_oauth,
+                        ),
+                        ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.TextButton("Cloud / Google Setup", icon=ft.Icons.SETTINGS_OUTLINED, on_click=_toggle_cloud_cfg),
+                                ft.TextButton("Sign Out", on_click=_cloud_signout) if sess["signed_in"] else ft.Container(),
+                            ],
+                        ),
+                        cloud_cfg_box,
+                        ft.Row(
+                            spacing=6,
+                            controls=[
+                                ft.Container(expand=True, content=oauth_code_field),
+                                ft.TextButton("Verify Code", on_click=_exchange_code),
+                            ],
+                        ),
+                        ft.Divider(height=8),
+                        ft.Text("Cloud Backup & Restore", size=12, weight=ft.FontWeight.W_700),
+                        ft.Row(
+                            spacing=8,
+                            controls=[
+                                ft.ElevatedButton("Backup Now", expand=True, on_click=lambda ev: (self._on_cloud_sync_click(), _close())),
+                                ft.OutlinedButton("Restore Cloud", expand=True, on_click=_cloud_restore),
+                            ],
+                        ),
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton("Save Setup", on_click=_save_cfg),
+                ft.TextButton("Close", on_click=_close),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self._page.overlay.append(dialog)
+        dialog.open = True
+        try:
+            self._page.update()
+        except Exception:
+            pass
+
+    def _open_storage_optimization_dialog(self, e=None) -> None:
+        """Open Local Storage Optimization dialog (offload old transactions & restore on demand)."""
+        if not self._page:
+            return
+        c = theme_manager.get_colors()
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            return
+        days_dd = ft.Dropdown(
+            label="Offload transactions older than",
+            value="90",
+            options=[
+                ft.dropdown.Option("90", "90 Days"),
+                ft.dropdown.Option("180", "180 Days"),
+                ft.dropdown.Option("365", "365 Days"),
+            ],
+            dense=True,
+            border_radius=12,
+        )
+        stats_text = ft.Text("", size=12, color=c["on_surface"])
+
+        def _refresh_stats():
+            days = int(days_dd.value or "90")
+            st = self._cloud_service.get_storage_stats(user_id, older_than_days=days)
+            kb = st["db_size_bytes"] / 1024.0
+            stats_text.value = (
+                f"Local DB Size: {kb:.1f} KB\n"
+                f"Local Transactions: {st['total_local_transactions']}\n"
+                f"Eligible to Offload (> {days}d): {st['offloadable_count']}\n"
+                f"Archived / Offloaded: {st['archived_count']}"
+            )
+            try:
+                stats_text.update()
+            except Exception:
+                pass
+
+        days_dd.on_change = lambda ev: _refresh_stats()
+        _refresh_stats()
+
+        def _close(ev=None):
+            dialog.open = False
+            try:
+                self._page.update()
+            except Exception:
+                pass
+
+        def _offload(ev):
+            try:
+                days = int(days_dd.value or "90")
+                res = self._cloud_service.offload_old_transactions(user_id, older_than_days=days)
+                _refresh_stats()
+                self.refresh()
+                self._show_snackbar(
+                    f"Offloaded {res['offloaded_count']} older transaction(s) ({res['mode']}).",
+                    COLOR_EMERALD_ACCENT,
+                )
+            except Exception as ex:
+                self._show_snackbar(f"Offload failed: {ex}", COLOR_ERROR)
+
+        def _restore(ev):
+            try:
+                res = self._cloud_service.restore_offloaded_transactions(user_id)
+                _refresh_stats()
+                self.refresh()
+                self._show_snackbar(
+                    f"Restored {res['restored_count']} archived transaction(s) to local ledger.",
+                    COLOR_EMERALD_ACCENT,
+                )
+            except Exception as ex:
+                self._show_snackbar(f"Restore failed: {ex}", COLOR_ERROR)
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Local Storage Optimization", weight=ft.FontWeight.W_800),
+            content=ft.Container(
+                width=400,
+                content=ft.Column(
+                    tight=True,
+                    spacing=12,
+                    controls=[
+                        ft.Text(
+                            "Archive older historical transactions to reclaim SQLite storage while keeping them restorable on demand.",
+                            size=12,
+                            color=c["on_surface_variant"],
+                        ),
+                        days_dd,
+                        ft.Container(
+                            bgcolor=c["glass_pill"],
+                            border=ft.Border.all(1, c["glass_border"]),
+                            border_radius=14,
+                            padding=ft.Padding.all(12),
+                            content=stats_text,
+                        ),
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton("Restore Archived", on_click=_restore),
+                ft.ElevatedButton("Offload Now", bgcolor=c["primary_container"], color="#FFFFFF", on_click=_offload),
+                ft.TextButton("Close", on_click=_close),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self._page.overlay.append(dialog)
+        dialog.open = True
+        try:
+            self._page.update()
+        except Exception:
+            pass
+
+    def _open_ota_updates_dialog(self, e=None) -> None:
+        """Open App Updates (OTA) checker dialog against GitHub Releases."""
+        if not self._page:
+            return
+        c = theme_manager.get_colors()
+        info = self._update_service.check_for_updates()
+        self._ota_subtitle.value = (
+            f"Update available: v{info.latest_version}"
+            if info.update_available
+            else f"v{info.current_version} • Checked {info.checked_at}"
+        )
+        self._ota_pill.value = f"v{info.latest_version}" if info.update_available else "Up to date"
+
+        progress_bar = ft.ProgressBar(value=0.0, visible=False, color=c["primary_container"])
+        status_lbl = ft.Text(
+            (
+                f"New release available: v{info.latest_version} ({info.release_name})"
+                if info.update_available
+                else (info.error or f"You are running the latest version (v{info.current_version}).")
+            ),
+            size=13,
+            weight=ft.FontWeight.W_600,
+            color=COLOR_EMERALD_ACCENT if info.update_available else c["on_surface"],
+        )
+        notes_lbl = ft.Text(
+            info.release_notes or "No release notes available.",
+            size=11,
+            color=c["on_surface_variant"],
+        )
+
+        def _close(ev=None):
+            dialog.open = False
+            try:
+                self._page.update()
+            except Exception:
+                pass
+
+        def _open_release(ev):
+            if info.html_url and hasattr(self._page, "launch_url"):
+                self._page.launch_url(info.html_url)
+
+        def _download_asset(ev):
+            if not info.assets:
+                _open_release(ev)
+                return
+            asset = info.assets[0]
+            progress_bar.visible = True
+            try:
+                progress_bar.update()
+            except Exception:
+                pass
+            try:
+                dest = os.path.join(self._get_export_directory(), asset["name"] or f"leaksee_v{info.latest_version}.zip")
+                self._update_service.download_release_asset(
+                    asset["download_url"],
+                    Path(dest),
+                    progress_cb=lambda val: setattr(progress_bar, "value", val),
+                )
+                status_lbl.value = f"Downloaded release package to {dest}"
+                status_lbl.color = COLOR_EMERALD_ACCENT
+                self._page.update()
+            except Exception as ex:
+                status_lbl.value = f"Download failed: {ex}"
+                status_lbl.color = COLOR_ERROR
+                try:
+                    self._page.update()
+                except Exception:
+                    pass
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("App Updates (OTA)", weight=ft.FontWeight.W_800),
+            content=ft.Container(
+                width=410,
+                content=ft.Column(
+                    tight=True,
+                    spacing=10,
+                    controls=[
+                        ft.Text(f"Installed Version: v{info.current_version}", size=12, color=c["on_surface_variant"]),
+                        status_lbl,
+                        progress_bar,
+                        ft.Container(
+                            bgcolor=c["glass_pill"],
+                            border=ft.Border.all(1, c["glass_border"]),
+                            border_radius=12,
+                            padding=ft.Padding.all(10),
+                            content=notes_lbl,
+                        ),
+                    ],
+                ),
+            ),
+            actions=[
+                ft.TextButton("View on GitHub", on_click=_open_release),
+                ft.ElevatedButton(
+                    "Download Release" if info.assets else "Open Releases",
+                    bgcolor=c["primary_container"],
+                    color="#FFFFFF",
+                    on_click=_download_asset if info.assets else _open_release,
+                ),
+                ft.TextButton("Close", on_click=_close),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        self._page.overlay.append(dialog)
+        dialog.open = True
+        try:
+            self._page.update()
+        except Exception:
+            pass
+
     def _get_export_directory(self) -> str:
         """Returns the configured download directory for exports, defaulting to 'data'."""
-        user_id = self._user.id if self._user else 1
-        pref_path = self._profile_service.get_preference(user_id, "export_download_path")
+        user_id = get_session_user_id(self._page, self._user)
+        pref_path = self._profile_service.get_preference(user_id, "export_download_path") if user_id else None
         if pref_path and pref_path.strip():
             target_path = os.path.expanduser(pref_path.strip())
             return os.path.abspath(target_path)
@@ -901,8 +1463,9 @@ class PersonalizationView:
 
         try:
             os.makedirs(target_path, exist_ok=True)
-            user_id = self._user.id if self._user else 1
-            self._profile_service.set_preference(user_id, "export_download_path", target_path)
+            user_id = get_session_user_id(self._page, self._user)
+            if user_id:
+                self._profile_service.set_preference(user_id, "export_download_path", target_path)
 
             if target_path == "data":
                 self._export_path_pill_text.value = "data/"
@@ -1172,8 +1735,13 @@ class PersonalizationView:
                             alignment=ft.Alignment.CENTER,
                             content=ft.Icon(ft.Icons.STORAGE, color=COLOR_SECONDARY, size=20),
                         ),
-                        title=ft.Text("Full SQLite Backup (.db)", weight=ft.FontWeight.W_600, size=14),
-                        subtitle=ft.Text("Encrypted portable snapshot of your local database for safekeeping", size=11),
+                        title=ft.Text("Cloud JSON Snapshot (.json)" if IS_POSTGRES else "Full SQLite Backup (.db)", weight=ft.FontWeight.W_600, size=14),
+                        subtitle=ft.Text(
+                            "Export your personal ledger & settings snapshot"
+                            if IS_POSTGRES
+                            else "Encrypted portable snapshot of your local database for safekeeping",
+                            size=11,
+                        ),
                         on_click=_backup_db_action,
                     ),
                     ft.ListTile(
@@ -1231,11 +1799,24 @@ class PersonalizationView:
         try:
             export_dir = self._get_export_directory()
             os.makedirs(export_dir, exist_ok=True)
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return ""
             cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
             txns = self._transaction_service.list_transactions(user_id=user_id)
             date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            csv_path = os.path.abspath(os.path.join(export_dir, f"leaksee_ledger_{date_str}.csv"))
+            csv_path = str(
+                resolve_safe_export_path(
+                    Path(export_dir),
+                    f"leaksee_ledger_{date_str}.csv",
+                    allowed_extensions={".csv"},
+                )
+            )
+
+            def _csv_safe(val: str) -> str:
+                if val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+                    return "'" + val
+                return val
 
             rows = []
             running_bal = 0
@@ -1255,12 +1836,12 @@ class PersonalizationView:
                     t.id,
                     t.transaction_date.strftime("%Y-%m-%d"),
                     t.transaction_type.value,
-                    t.description or "",
-                    cat_name,
+                    _csv_safe(t.description or ""),
+                    _csv_safe(cat_name),
                     debit,
                     credit,
                     f"{running_bal / 100:.2f}",
-                    t.notes or "",
+                    _csv_safe(t.notes or ""),
                 ])
 
             with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
@@ -1293,7 +1874,9 @@ class PersonalizationView:
         try:
             export_dir = self._get_export_directory()
             os.makedirs(export_dir, exist_ok=True)
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return ""
             cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
             date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
             report_path = os.path.abspath(os.path.join(export_dir, f"leaksee_audit_report_{date_str}.txt"))
@@ -1341,8 +1924,30 @@ class PersonalizationView:
             return ""
 
     def _backup_database(self) -> str:
-        """Creates copy of database file in configured download directory."""
+        """Creates copy of database file (or JSON snapshot in PostgreSQL mode)."""
         try:
+            if IS_POSTGRES:
+                user_id = get_session_user_id(self._page, self._user)
+                if not user_id:
+                    return ""
+                import json
+                export_dir = self._get_export_directory()
+                os.makedirs(export_dir, exist_ok=True)
+                date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+                snap_path = str(
+                    resolve_safe_export_path(
+                        Path(export_dir),
+                        f"leaksee_snapshot_{date_str}.json",
+                        allowed_extensions={".json"},
+                    )
+                )
+                payload = self._cloud_service.build_backup_payload(user_id)
+                body = json.dumps(payload, indent=2)
+                with open(snap_path, "w", encoding="utf-8") as f:
+                    f.write(body)
+                self._show_snackbar("Personal JSON snapshot exported!", COLOR_EMERALD_ACCENT)
+                self._launch_browser_download(os.path.basename(snap_path), body.encode("utf-8"), "json")
+                return snap_path
             export_dir = self._get_export_directory()
             os.makedirs(export_dir, exist_ok=True)
             date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1812,6 +2417,50 @@ class PersonalizationView:
                             ],
                         ),
                     ),
+                    # Cloud Account (Email & Google OAuth) Row
+                    ft.Container(
+                        padding=ft.Padding.symmetric(vertical=8),
+                        ink=True,
+                        on_click=self._open_cloud_account_dialog,
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Row(
+                                    spacing=12,
+                                    controls=[
+                                        ft.Container(
+                                            width=38,
+                                            height=38,
+                                            border_radius=12,
+                                            bgcolor=ft.Colors.with_opacity(0.18, primary_col),
+                                            alignment=ft.Alignment.CENTER,
+                                            content=ft.Icon(ft.Icons.ACCOUNT_CIRCLE_OUTLINED, color=primary_col, size=18),
+                                        ),
+                                        ft.Column(
+                                            spacing=2,
+                                            controls=[
+                                                ft.Text("Cloud Account (Email / Google)", size=13, weight=ft.FontWeight.W_600, color=text_col),
+                                                self._cloud_account_subtitle,
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                ft.Row(
+                                    spacing=6,
+                                    controls=[
+                                        ft.Container(
+                                            padding=ft.Padding.symmetric(horizontal=10, vertical=5),
+                                            border_radius=10,
+                                            bgcolor=input_bg,
+                                            border=ft.Border.all(1, border_col),
+                                            content=self._cloud_account_pill,
+                                        ),
+                                        ft.Icon(ft.Icons.CHEVRON_RIGHT, color=sub_col, size=16),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ),
                     # Cloud Backup Row
                     ft.Container(
                         padding=ft.Padding.symmetric(vertical=8),
@@ -1845,6 +2494,82 @@ class PersonalizationView:
                                     height=32,
                                     border_radius=14,
                                     on_click=self._on_cloud_sync_click,
+                                ),
+                            ],
+                        ),
+                    ),
+                    # Local Storage Optimization Row
+                    ft.Container(
+                        padding=ft.Padding.symmetric(vertical=8),
+                        ink=True,
+                        on_click=self._open_storage_optimization_dialog,
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Row(
+                                    spacing=12,
+                                    controls=[
+                                        ft.Container(
+                                            width=38,
+                                            height=38,
+                                            border_radius=12,
+                                            bgcolor=input_bg,
+                                            alignment=ft.Alignment.CENTER,
+                                            content=ft.Icon(ft.Icons.STORAGE_ROUNDED, color=text_col, size=18),
+                                        ),
+                                        ft.Column(
+                                            spacing=2,
+                                            controls=[
+                                                ft.Text("Local Storage Optimization", size=13, weight=ft.FontWeight.W_600, color=text_col),
+                                                self._storage_opt_subtitle,
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                ft.Row(
+                                    spacing=6,
+                                    controls=[
+                                        self._storage_opt_pill,
+                                        ft.Icon(ft.Icons.CHEVRON_RIGHT, color=sub_col, size=16),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ),
+                    # App Updates (OTA) Row
+                    ft.Container(
+                        padding=ft.Padding.symmetric(vertical=8),
+                        ink=True,
+                        on_click=self._open_ota_updates_dialog,
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Row(
+                                    spacing=12,
+                                    controls=[
+                                        ft.Container(
+                                            width=38,
+                                            height=38,
+                                            border_radius=12,
+                                            bgcolor=ft.Colors.with_opacity(0.18, primary_col),
+                                            alignment=ft.Alignment.CENTER,
+                                            content=ft.Icon(ft.Icons.SYSTEM_UPDATE_ALT_ROUNDED, color=primary_col, size=18),
+                                        ),
+                                        ft.Column(
+                                            spacing=2,
+                                            controls=[
+                                                ft.Text("App Updates (OTA)", size=13, weight=ft.FontWeight.W_600, color=text_col),
+                                                self._ota_subtitle,
+                                            ],
+                                        ),
+                                    ],
+                                ),
+                                ft.Row(
+                                    spacing=6,
+                                    controls=[
+                                        self._ota_pill,
+                                        ft.Icon(ft.Icons.CHEVRON_RIGHT, color=sub_col, size=16),
+                                    ],
                                 ),
                             ],
                         ),
@@ -1957,7 +2682,7 @@ class PersonalizationView:
             padding=ft.Padding.symmetric(horizontal=16, vertical=14),
             animate=SPATIAL_ANIMATION,
             ink=True,
-            on_click=lambda e: self._switch_to_tab(2) if self._switch_to_tab else None,
+            on_click=lambda e: self._switch_to_tab(5) if self._switch_to_tab else None,
             content=ft.Row(
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 controls=[
@@ -1969,6 +2694,51 @@ class PersonalizationView:
                         ],
                     ),
                     ft.Icon(ft.Icons.CHEVRON_RIGHT, color=sub_col, size=18),
+                ],
+            ),
+        )
+
+        def _on_google_login_action(ev=None):
+            user_id = get_session_user_id(self._page, self._user)
+            sess = self._cloud_service.get_session_info(user_id)
+            if sess["signed_in"]:
+                self._open_cloud_account_dialog(ev)
+                return
+            try:
+                page_url = getattr(self._page, "url", None) if self._page else None
+                prep = self._cloud_service.prepare_google_oauth_state(user_id, page_url=page_url)
+                start_url = f"{resolve_app_origin(page_url)}/auth/google/start?sid={quote(prep['state_token'], safe='')}"
+                if isinstance(self._page, ft.Page) and hasattr(self._page, "run_task"):
+                    async def _launch_async():
+                        try:
+                            launcher = ft.UrlLauncher()
+                            if hasattr(self._page, "services") and launcher not in self._page.services:
+                                self._page.services.append(launcher)
+                                self._page.update()
+                            await launcher.launch_url(start_url, web_only_window_name="_self")
+                        except Exception as launch_ex:
+                            logger.warning("Settings Google UrlLauncher failed: %s", redact_secrets(str(launch_ex)))
+                    self._page.run_task(_launch_async)
+                self._show_snackbar("Redirecting to Google Sign-In...", c["primary"])
+            except Exception as ex:
+                self._open_cloud_account_dialog(ev)
+
+        login_btn = ft.Container(
+            bgcolor=ft.Colors.with_opacity(0.14, primary_col),
+            blur=SPATIAL_BLUR,
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.38, primary_col)),
+            border_radius=16,
+            padding=ft.Padding.symmetric(horizontal=16, vertical=14),
+            animate=SPATIAL_ANIMATION,
+            alignment=ft.Alignment.CENTER,
+            ink=True,
+            on_click=_on_google_login_action,
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=8,
+                controls=[
+                    self._login_action_icon,
+                    self._login_action_title,
                 ],
             ),
         )
@@ -2013,8 +2783,9 @@ class PersonalizationView:
                     spacing=16,
                     run_spacing=16,
                     controls=[
-                        ft.Container(col={"xs": 12, "lg": 6}, content=help_btn),
-                        ft.Container(col={"xs": 12, "lg": 6}, content=logout_btn),
+                        ft.Container(col={"xs": 12, "md": 4}, content=login_btn),
+                        ft.Container(col={"xs": 12, "md": 4}, content=help_btn),
+                        ft.Container(col={"xs": 12, "md": 4}, content=logout_btn),
                     ],
                 ),
                 ft.Container(height=28),
@@ -2033,8 +2804,10 @@ class PersonalizationView:
     def refresh(self) -> None:
         """Fetch user data and preferences from DB."""
         try:
-            self._user = self._profile_service.get_user()
-            user_id = self._user.id if self._user else 1
+            user_id = get_session_user_id(self._page)
+            if not user_id:
+                return
+            self._user = self._profile_service.get_user_by_id(user_id)
             c = theme_manager.get_colors()
             is_dark = c["is_dark"]
             text_col = c["on_surface"]
@@ -2055,6 +2828,12 @@ class PersonalizationView:
             self._daily_check_text.color = primary_col
             self._daily_check_subtitle_text.color = sub_col
             self._cloud_sync_time_text.color = sub_col
+            self._cloud_account_subtitle.color = sub_col
+            self._cloud_account_pill.color = primary_col
+            self._storage_opt_subtitle.color = sub_col
+            self._storage_opt_pill.color = primary_col
+            self._ota_subtitle.color = sub_col
+            self._ota_pill.color = primary_col
             self._export_path_pill_text.color = primary_col
             self._export_path_subtitle_text.color = sub_col
 
@@ -2114,6 +2893,43 @@ class PersonalizationView:
 
             last_sync = self._profile_service.get_preference(user_id, "last_cloud_sync_timestamp", "today, 10:45 AM")
             self._cloud_sync_time_text.value = f"Last synced {last_sync}"
+
+            # Sync Cloud Account & Storage Optimization status
+            try:
+                sess = self._cloud_service.get_session_info(user_id)
+                if sess["signed_in"]:
+                    self._cloud_account_subtitle.value = f"{sess['email']} ({sess['provider'].title()})"
+                    self._cloud_account_pill.value = "Connected"
+                    self._cloud_account_pill.color = COLOR_EMERALD_ACCENT
+                    self._login_action_title.value = f"Account: {sess['email']}"
+                    self._login_action_title.color = COLOR_EMERALD_ACCENT
+                    self._login_action_icon.name = ft.Icons.VERIFIED_USER
+                    self._login_action_icon.color = COLOR_EMERALD_ACCENT
+                elif sess["configured"]:
+                    self._cloud_account_subtitle.value = "Sign in with Google to sync"
+                    self._cloud_account_pill.value = "Google Sign-In"
+                    self._cloud_account_pill.color = primary_col
+                    self._login_action_title.value = "Continue with Google"
+                    self._login_action_title.color = primary_col
+                    self._login_action_icon.name = ft.Icons.ACCOUNT_CIRCLE
+                    self._login_action_icon.color = primary_col
+                else:
+                    self._cloud_account_subtitle.value = "Connect Google / Supabase to sync"
+                    self._cloud_account_pill.value = "Google Sign-In"
+                    self._cloud_account_pill.color = primary_col
+                    self._login_action_title.value = "Continue with Google"
+                    self._login_action_title.color = primary_col
+                    self._login_action_icon.name = ft.Icons.ACCOUNT_CIRCLE
+                    self._login_action_icon.color = primary_col
+
+                st = self._cloud_service.get_storage_stats(user_id)
+                kb = st["db_size_bytes"] / 1024.0
+                self._storage_opt_pill.value = f"{kb:.0f} KB"
+                self._storage_opt_subtitle.value = (
+                    f"{st['total_local_transactions']} local • {st['archived_count']} archived"
+                )
+            except Exception:
+                pass
 
             export_pref = self._profile_service.get_preference(user_id, "export_download_path", "")
             if export_pref and export_pref.strip():

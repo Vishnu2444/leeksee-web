@@ -31,9 +31,23 @@ class UserRepository:
         """Fetch a user by primary key. Returns None if not found."""
         return self._session.get(User, user_id)
 
+    def get_by_auth_uid(self, auth_uid: str) -> Optional[User]:
+        """Fetch a user by Supabase Auth UUID (``auth.users.id``)."""
+        cleaned = (auth_uid or "").strip()
+        if not cleaned:
+            return None
+        return self._session.query(User).filter(User.auth_uid == cleaned).first()
+
+    def get_by_email(self, email: str) -> Optional[User]:
+        """Case-insensitive lookup by email."""
+        cleaned = (email or "").strip().lower()
+        if not cleaned:
+            return None
+        return self._session.query(User).filter(User.email == cleaned).first()
+
     def get_first_user(self) -> Optional[User]:
         """
-        Return the first (and in Phase 1, only) user record.
+        Return the first local user record (single-user desktop/test mode only).
         Returns None if no user has been created yet.
         """
         return self._session.query(User).order_by(User.id).first()
