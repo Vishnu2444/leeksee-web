@@ -1,8 +1,14 @@
 # Environment & Secrets
 .env
+.env.*
 *.env
 !.env.example
 *.key
+*.pem
+*.p12
+*.pfx
+client_secret*.json
+*credentials*.json
 .leaksee_master.key
 leaksee_offloaded_archive.json
 
