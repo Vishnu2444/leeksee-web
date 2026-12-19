@@ -15,9 +15,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from typing import Optional
+from urllib.parse import urlparse
+
+from sqlalchemy.engine import URL, make_url
 
 logger = logging.getLogger(__name__)
 
@@ -92,40 +96,167 @@ def get_database_path() -> Path:
     return db_file
 
 
+_VALID_PG_SSLMODES = {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+
+
 def is_postgresql_url(url: str) -> bool:
     """Return True if the given SQLAlchemy URL targets PostgreSQL."""
-    lower = (url or "").strip().lower()
-    return lower.startswith("postgresql") or lower.startswith("postgres://")
+    cleaned = (url or "").strip(" \t\r\n'\"").lower()
+    return cleaned.startswith("postgresql") or cleaned.startswith("postgres://")
+
+
+def _extract_supabase_project_ref() -> Optional[str]:
+    """Extract Supabase project reference from SUPABASE_URL if configured."""
+    raw = (os.getenv("SUPABASE_URL") or "").strip(" \t\r\n'\"")
+    if not raw:
+        return None
+    m = re.match(r"^https?://([a-z0-9-]+)\.supabase\.co(?:/.*)?$", raw, re.IGNORECASE)
+    if m:
+        return m.group(1).lower()
+    m2 = re.match(r"^https?://supabase\.com/dashboard/project/([a-z0-9-]+)(?:/.*)?$", raw, re.IGNORECASE)
+    if m2:
+        return m2.group(1).lower()
+    return None
+
+
+def _parse_pg_url_with_raw_fallback(cleaned: str) -> URL:
+    """
+    Parse a PostgreSQL connection URL using SQLAlchemy ``make_url``.
+    If unescaped special characters in the password (such as '@', '#', '?', '/') cause
+    ``make_url`` to fail or misparse the hostname, extract the components cleanly via
+    ``URL.create`` without double-decoding.
+    """
+    m = re.match(
+        r"^([a-zA-Z0-9_+.-]+)://(?:(.+)@)?([A-Za-z0-9._-]+(?::\d+)?)(?:/([^?/\s]*))?(?:\?(.*))?$",
+        cleaned,
+    )
+    if m:
+        scheme, userinfo, host_port, database, raw_query = m.groups()
+        has_unescaped_userinfo = bool(userinfo and any(ch in userinfo for ch in ("@", "#", "?", "/")))
+        if not has_unescaped_userinfo:
+            try:
+                parsed = make_url(cleaned)
+                if parsed.host:
+                    return parsed
+            except Exception:
+                pass
+
+        query_dict = {}
+        if raw_query:
+            for pair in raw_query.split("&"):
+                if not pair:
+                    continue
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    query_dict[k.strip()] = v.strip()
+                else:
+                    query_dict[pair.strip()] = ""
+
+        username: Optional[str] = None
+        password: Optional[str] = None
+        if userinfo is not None:
+            if ":" in userinfo:
+                username, password = userinfo.split(":", 1)
+            else:
+                username = userinfo
+
+        host = host_port
+        port: Optional[int] = None
+        if ":" in host_port:
+            host, port_str = host_port.rsplit(":", 1)
+            if port_str.isdigit():
+                port = int(port_str)
+
+        return URL.create(
+            drivername=scheme,
+            username=username,
+            password=password,
+            host=host or None,
+            port=port,
+            database=database or "postgres",
+            query=query_dict,
+        )
+
+    try:
+        return make_url(cleaned)
+    except Exception as exc:
+        raise StorageError("Invalid PostgreSQL DATABASE_URL format.") from exc
 
 
 def normalize_postgres_url(raw_url: str) -> str:
     """
-    Normalize a PostgreSQL URL for SQLAlchemy + psycopg 3 and enforce SSL
-    (``sslmode=require``) when targeting non-local hosted databases like Supabase.
+    Normalize a PostgreSQL URL using SQLAlchemy URL utilities (avoiding manual
+    split/double-encoding bugs), enforce valid ``sslmode`` for hosted DBs,
+    and ensure Supabase Pooler usernames include the ``.<project_ref>`` suffix.
     """
-    cleaned = (raw_url or "").strip()
-    if cleaned.startswith("postgres://"):
-        cleaned = "postgresql+psycopg://" + cleaned[len("postgres://"):]
-    elif cleaned.startswith("postgresql://"):
-        cleaned = "postgresql+psycopg://" + cleaned[len("postgresql://"):]
+    cleaned = (raw_url or "").strip(" \t\r\n'\"")
+    if not cleaned:
+        raise StorageError("PostgreSQL DATABASE_URL cannot be empty.")
 
-    parsed = urlparse(cleaned)
-    host = (parsed.hostname or "").lower()
+    sa_url = _parse_pg_url_with_raw_fallback(cleaned)
+
+    # Always force SQLAlchemy + psycopg 3 driver
+    if sa_url.drivername in {"postgres", "postgresql", "postgresql+psycopg2", "postgresql+psycopg"}:
+        sa_url = sa_url.set(drivername="postgresql+psycopg")
+
+    host = (sa_url.host or "").lower()
     is_local = host in {"localhost", "127.0.0.1", "::1"}
-    query_items = dict(parse_qsl(parsed.query, keep_blank_values=True))
+
+    # Clean and validate query parameters (especially sslmode)
+    query_items = {str(k): str(v).strip(" \t\r\n'\"") for k, v in dict(sa_url.query).items()}
+    raw_sslmode = query_items.get("sslmode")
+    if raw_sslmode is not None:
+        normalized_ssl = raw_sslmode.lower()
+        if not normalized_ssl:
+            query_items.pop("sslmode", None)
+        elif normalized_ssl not in _VALID_PG_SSLMODES:
+            raise StorageError(
+                f"Invalid sslmode value {raw_sslmode!r}. Expected one of: {', '.join(sorted(_VALID_PG_SSLMODES))}."
+            )
+        else:
+            query_items["sslmode"] = normalized_ssl
+
     if not is_local and "sslmode" not in query_items:
         query_items["sslmode"] = "require"
-    rebuilt = parsed._replace(query=urlencode(query_items))
-    return urlunparse(rebuilt)
+
+    # Guard Supabase Supavisor Session/Transaction Pooler missing project-ref username
+    if host.endswith(".pooler.supabase.com") and sa_url.username == "postgres":
+        options_val = query_items.get("options", "")
+        if "reference=" not in options_val:
+            proj_ref = _extract_supabase_project_ref()
+            if proj_ref:
+                logger.warning(
+                    "Supabase pooler username was bare 'postgres'; qualifying with project ref '%s'.",
+                    proj_ref,
+                )
+                sa_url = sa_url.set(username=f"postgres.{proj_ref}")
+            else:
+                logger.warning(
+                    "Supabase pooler host '%s' typically requires username 'postgres.<project_ref>', got 'postgres'.",
+                    host,
+                )
+
+    sa_url = sa_url.set(query=query_items)
+    return sa_url.render_as_string(hide_password=False)
+
+
+def parse_postgres_url_safe(raw_url: str) -> URL:
+    """Parse and return a normalized SQLAlchemy URL object (for safe diagnostics)."""
+    return make_url(normalize_postgres_url(raw_url))
 
 
 def get_database_url() -> str:
     """Return configured PostgreSQL ``DATABASE_URL`` or local SQLite fallback URL."""
-    env_db_url = (os.environ.get("DATABASE_URL") or "").strip()
+    env_db_url = (os.environ.get("DATABASE_URL") or "").strip(" \t\r\n'\"")
     if env_db_url:
         if is_postgresql_url(env_db_url):
             return normalize_postgres_url(env_db_url)
         return env_db_url
+
+    if os.environ.get("RENDER") and (os.environ.get("LEAKSEE_ALLOW_SQLITE_ON_RENDER") or "").lower() != "true":
+        raise StorageError(
+            "DATABASE_URL must be configured with Supabase PostgreSQL when running on Render."
+        )
 
     db_path = get_database_path()
     _ensure_writable_directory(db_path.parent)

@@ -61,7 +61,34 @@ APP_BASE_URL: str = (
     os.getenv("LEAKSEE_APP_URL")
     or os.getenv("RENDER_EXTERNAL_URL")
     or "http://127.0.0.1:8550"
-).strip().rstrip("/")
+).strip(" \t\r\n'\"").rstrip("/")
+
+
+def validate_production_env() -> dict[str, object]:
+    """
+    Validate mandatory production configuration without exposing secret values.
+    Returns ``{"ok": bool, "warnings": list[str], "errors": list[str]}``.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    if IS_PRODUCTION:
+        if not IS_POSTGRES:
+            errors.append("DATABASE_URL must point to PostgreSQL in production.")
+        enc_key = (os.getenv("LEAKSEE_ENCRYPTION_KEY") or "").strip()
+        if len(enc_key) < 16:
+            errors.append("LEAKSEE_ENCRYPTION_KEY (>=16 chars) is required in production.")
+        if not SUPABASE_URL:
+            errors.append("SUPABASE_URL is missing.")
+        if not SUPABASE_ANON_KEY:
+            errors.append("SUPABASE_ANON_KEY is missing.")
+        if not (os.getenv("LEAKSEE_APP_URL") or os.getenv("RENDER_EXTERNAL_URL")):
+            warnings.append("LEAKSEE_APP_URL is unset; external OAuth callback URL will rely on proxy headers.")
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 # ---------------------------------------------------------------------------
 # Money / Currency

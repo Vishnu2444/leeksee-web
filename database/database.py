@@ -18,8 +18,9 @@ import atexit
 import logging
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
-from typing import Generator
+from typing import Any, Dict, Generator, Optional
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
@@ -50,11 +51,11 @@ def _create_app_engine(db_url: str = DATABASE_URL) -> Engine:
     if is_postgresql_url(db_url):
         return create_engine(
             db_url,
-            connect_args={"prepare_threshold": None},
+            connect_args={"prepare_threshold": None, "connect_timeout": 10},
             pool_pre_ping=True,
-            pool_size=5,
-            max_overflow=10,
-            pool_recycle=300,
+            pool_size=3,
+            max_overflow=5,
+            pool_recycle=180,
             echo=False,
         )
 
@@ -81,6 +82,95 @@ def _create_app_engine(db_url: str = DATABASE_URL) -> Engine:
 
 _engine: Engine = _create_app_engine()
 _SessionFactory: sessionmaker[Session] = sessionmaker(bind=_engine, expire_on_commit=False)
+_DB_INIT_LOCK = threading.Lock()
+_DB_STATUS: Dict[str, Any] = {
+    "initialized": False,
+    "last_error": None,
+}
+
+
+def _redact_username(username: Optional[str]) -> str:
+    if not username:
+        return "(none)"
+    if "." in username:
+        prefix, suffix = username.split(".", 1)
+        masked_suffix = f"{suffix[:3]}***{suffix[-3:]}" if len(suffix) > 6 else "***"
+        return f"{prefix}.{masked_suffix}"
+    if len(username) <= 3:
+        return "***"
+    return f"{username[:2]}***{username[-1]}"
+
+
+def get_db_status() -> Dict[str, Any]:
+    """Return cached DB initialization status without opening a new connection."""
+    return {
+        "initialized": bool(_DB_STATUS["initialized"]),
+        "dialect": _engine.dialect.name,
+        "driver": _engine.dialect.driver,
+        "last_error": _DB_STATUS["last_error"],
+    }
+
+
+def diagnose_database_connection(*, ping: bool = True) -> Dict[str, Any]:
+    """
+    Safely inspect the configured SQLAlchemy connection target and optional live
+    connectivity without ever exposing passwords or complete DATABASE_URLs.
+    """
+    from utils.security import redact_secrets
+
+    url_obj = _engine.url
+    host = url_obj.host or ("localhost" if _engine.dialect.name == "sqlite" else "")
+    port = url_obj.port
+    database = url_obj.database or ""
+    if _engine.dialect.name == "sqlite" and database:
+        database = database.rsplit("/", 1)[-1]
+    query_dict = dict(url_obj.query or {})
+    sslmode = query_dict.get("sslmode")
+    username = url_obj.username
+
+    pooler_username_ok = True
+    if host.endswith(".pooler.supabase.com"):
+        pooler_username_ok = bool(username and "." in username) or ("reference=" in str(query_dict.get("options", "")))
+
+    diag: Dict[str, Any] = {
+        "dialect": _engine.dialect.name,
+        "driver": _engine.dialect.driver,
+        "host": host,
+        "port": port,
+        "database": database,
+        "username_masked": _redact_username(username),
+        "sslmode": sslmode,
+        "pooler_username_ok": pooler_username_ok,
+        "initialized": bool(_DB_STATUS["initialized"]),
+        "connected": False,
+        "error": None,
+    }
+
+    if not ping:
+        diag["error"] = _DB_STATUS["last_error"]
+        return diag
+
+    try:
+        with _engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        diag["connected"] = True
+        return diag
+    except Exception as exc:
+        msg = redact_secrets(str(exc))
+        lower_msg = msg.lower()
+        if "password authentication failed" in lower_msg or "tenant or user not found" in lower_msg:
+            if host.endswith(".pooler.supabase.com") and not pooler_username_ok:
+                msg = (
+                    f"{msg} | Hint: Supabase Session Pooler requires username "
+                    "'postgres.<project_ref>' (e.g. postgres.wmttqrfwbsrjvfuloxcr)."
+                )
+            else:
+                msg = (
+                    f"{msg} | Hint: Verify your Supabase Database password in DATABASE_URL "
+                    "(and URL-encode special characters like @, #, ?, /, %)."
+                )
+        diag["error"] = msg
+        return diag
 
 
 # ---------------------------------------------------------------------------
@@ -184,43 +274,73 @@ def _checkpoint_wal(mode: str = "PASSIVE") -> None:
 atexit.register(_checkpoint_wal, "TRUNCATE")
 
 
-def init_db() -> None:
+def init_db(*, force: bool = False) -> None:
     """
     Create all tables if they do not already exist and run idempotent migrations.
 
-    Supports both PostgreSQL (Supabase) and local SQLite cleanly.
+    Thread-safe and cached per process so browser session refreshes do not
+    re-run schema introspection on every WebSocket connection.
     """
-    try:
-        if _engine.dialect.name == "sqlite":
-            # 1. Verify parent directory
-            if not DATABASE_PATH.parent.exists():
-                DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if _DB_STATUS["initialized"] and not force:
+        return
 
-            # 2. If SQLite database exists and is non-empty, verify integrity & back up
-            if DATABASE_PATH.exists() and DATABASE_PATH.stat().st_size > 0:
+    with _DB_INIT_LOCK:
+        if _DB_STATUS["initialized"] and not force:
+            return
+        try:
+            if _engine.dialect.name == "sqlite":
+                # 1. Verify parent directory
+                if not DATABASE_PATH.parent.exists():
+                    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+                # 2. If SQLite database exists and is non-empty, verify integrity & back up
+                if DATABASE_PATH.exists() and DATABASE_PATH.stat().st_size > 0:
+                    with _engine.connect() as conn:
+                        result = conn.execute(text("PRAGMA integrity_check")).fetchone()
+                        if result and result[0] != "ok":
+                            error_msg = f"Database integrity check failed: {result[0]}"
+                            logger.critical(error_msg)
+                            raise DatabaseCorruptionError(error_msg)
+                    _checkpoint_wal("PASSIVE")
+                    _create_startup_backup()
+            else:
+                # PostgreSQL connectivity pre-check
                 with _engine.connect() as conn:
-                    result = conn.execute(text("PRAGMA integrity_check")).fetchone()
-                    if result and result[0] != "ok":
-                        error_msg = f"Database integrity check failed: {result[0]}"
-                        logger.critical(error_msg)
-                        raise DatabaseCorruptionError(error_msg)
-                _checkpoint_wal("PASSIVE")
-                _create_startup_backup()
-        else:
-            # PostgreSQL connectivity pre-check
-            with _engine.connect() as conn:
-                conn.execute(text("SELECT 1"))
+                    conn.execute(text("SELECT 1"))
 
-        # 3. Idempotent table creation & non-destructive column migrations
-        Base.metadata.create_all(_engine)
-        _ensure_schema_migrations(_engine)
-        dialect_label = "PostgreSQL" if IS_POSTGRES or _engine.dialect.name == "postgresql" else DATABASE_URL
-        logger.info("Database initialised (%s)", dialect_label)
-    except DatabaseCorruptionError:
-        raise
-    except Exception as exc:
-        logger.error("Failed to initialise database: %s", exc)
-        raise
+            # 3. Idempotent table creation & non-destructive column migrations
+            Base.metadata.create_all(_engine)
+            _ensure_schema_migrations(_engine)
+            _DB_STATUS["initialized"] = True
+            _DB_STATUS["last_error"] = None
+            diag = diagnose_database_connection(ping=False)
+            logger.info(
+                "Database initialised (dialect=%s, driver=%s, host=%s, port=%s, user=%s)",
+                diag["dialect"],
+                diag["driver"],
+                diag["host"],
+                diag["port"],
+                diag["username_masked"],
+            )
+        except DatabaseCorruptionError as exc:
+            _DB_STATUS["initialized"] = False
+            _DB_STATUS["last_error"] = str(exc)
+            raise
+        except Exception as exc:
+            diag = diagnose_database_connection(ping=False)
+            from utils.security import redact_secrets
+            safe_err = redact_secrets(str(exc))
+            _DB_STATUS["initialized"] = False
+            _DB_STATUS["last_error"] = safe_err
+            logger.error(
+                "Failed to initialise database (dialect=%s, host=%s, port=%s, user=%s): %s",
+                diag["dialect"],
+                diag["host"],
+                diag["port"],
+                diag["username_masked"],
+                safe_err,
+            )
+            raise
 
 
 @contextmanager

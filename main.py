@@ -38,14 +38,14 @@ import flet as ft
 import utils.flet_compat  # Flet 1.0 & FastAPI compatibility layer
 
 from components.liquid_theme_toggle import LiquidThemeToggle
-from config.settings import LOG_LEVEL
+from config.settings import LOG_LEVEL, validate_production_env
 from config.theme_manager import (
     SPATIAL_ANIMATION,
     SPATIAL_BLUR,
     SPATIAL_SCRIM_BLUR,
     theme_manager,
 )
-from database.database import init_db
+from database.database import diagnose_database_connection, init_db
 from database.models import Transaction
 from screens.analytics.analytics_screen import AnalyticsView
 from screens.analytics.charts_analytics_screen import ChartsAnalyticsView
@@ -85,10 +85,76 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _render_db_unavailable_screen(page: ft.Page, error_detail: str) -> None:
+    """Gracefully display a safe recovery card instead of crashing a Flet session."""
+    diag = diagnose_database_connection(ping=False)
+    safe_msg = redact_secrets(error_detail)
+
+    def _retry(e):
+        page.clean()
+        main(page)
+
+    page.clean()
+    page.title = "LEAKSEE — Service Recovering"
+    page.bgcolor = "#090E1A"
+    page.add(
+        ft.Container(
+            expand=True,
+            alignment=ft.Alignment.CENTER,
+            padding=24,
+            content=ft.Container(
+                width=460,
+                padding=28,
+                border_radius=20,
+                bgcolor="#111A2E",
+                border=ft.Border.all(1, "#334155"),
+                content=ft.Column(
+                    tight=True,
+                    spacing=12,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Icon(ft.Icons.CLOUD_OFF_ROUNDED, color="#F87171", size=40),
+                        ft.Text(
+                            "Database Connection Unavailable",
+                            size=20,
+                            weight=ft.FontWeight.W_800,
+                            color="#FFFFFF",
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.Text(
+                            f"Dialect: {diag['dialect']} • Host: {diag['host'] or 'local'} • User: {diag['username_masked']}",
+                            size=12,
+                            color="#94A3B8",
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.Text(
+                            safe_msg[:360],
+                            size=12,
+                            color="#FCA5A5",
+                            text_align=ft.TextAlign.CENTER,
+                        ),
+                        ft.ElevatedButton(
+                            "Retry Connection",
+                            bgcolor="#3B82F6",
+                            color="#FFFFFF",
+                            on_click=_retry,
+                        ),
+                    ],
+                ),
+            ),
+        )
+    )
+    page.update()
+
+
 def main(page: ft.Page) -> None:
     """Flet web application bootstrap with Spatial UI, Subscriptions, Cloud Sync & Radial Theme."""
-    # 1. Initialize Database & Tables (PostgreSQL in production, SQLite in local dev/tests)
-    init_db()
+    # 1. Initialize Database & Tables once per process (handle connection errors gracefully)
+    try:
+        init_db()
+    except Exception as db_exc:
+        _render_db_unavailable_screen(page, str(db_exc))
+        return
 
     profile_service = ProfileService()
     subscription_service = SubscriptionService()
@@ -1219,6 +1285,17 @@ def main(page: ft.Page) -> None:
 
 
 if __name__ == "__main__":
+    env_check = validate_production_env()
+    for warn in env_check["warnings"]:
+        logger.warning("Configuration warning: %s", warn)
+    for err in env_check["errors"]:
+        logger.error("Configuration error: %s", err)
+
+    try:
+        init_db()
+    except Exception as exc:
+        logger.error("Startup DB initialization deferred (server will still bind): %s", redact_secrets(str(exc)))
+
     headless = (
         "--headless" in sys.argv
         or "--server" in sys.argv

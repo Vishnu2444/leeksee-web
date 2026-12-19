@@ -301,21 +301,48 @@ try:
         router = fastapi.APIRouter()
 
         @router.get("/healthz")
-        async def healthz():
-            from sqlalchemy import text
-            from database.database import get_engine
-            eng = get_engine()
-            try:
-                with eng.connect() as conn:
-                    conn.execute(text("SELECT 1"))
-                db_ok = True
-            except Exception:
-                db_ok = False
-            status_code = 200 if db_ok else 503
+        async def healthz(check_db: bool = False):
+            """
+            Lightweight application availability check for Render probes.
+            Avoids opening a new DB connection on every poll unless ``check_db=true``.
+            """
+            from database.database import diagnose_database_connection, get_db_status
+
+            status_info = get_db_status()
+            if check_db:
+                diag = diagnose_database_connection(ping=True)
+                status_code = 200 if diag["connected"] else 503
+                return JSONResponse(
+                    {
+                        "status": "ok" if diag["connected"] else "degraded",
+                        "service": "leaksee",
+                        "dialect": diag["dialect"],
+                        "driver": diag["driver"],
+                        "host": diag["host"],
+                        "port": diag["port"],
+                        "username": diag["username_masked"],
+                        "sslmode": diag["sslmode"],
+                        "db_initialized": diag["initialized"],
+                        "db_connected": diag["connected"],
+                        "error": diag["error"],
+                    },
+                    status_code=status_code,
+                )
+
             return JSONResponse(
-                {"status": "ok" if db_ok else "degraded", "dialect": eng.dialect.name},
-                status_code=status_code,
+                {
+                    "status": "ok",
+                    "service": "leaksee",
+                    "dialect": status_info["dialect"],
+                    "db_initialized": status_info["initialized"],
+                },
+                status_code=200,
             )
+
+        @router.get("/healthz/db")
+        async def healthz_db():
+            """Sanitized PostgreSQL / SQLite connection diagnostic endpoint."""
+            return await healthz(check_db=True)
 
         @router.get("/auth/google/start")
         async def auth_google_start(request: fastapi.Request, sid: str = ""):
