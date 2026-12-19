@@ -1018,20 +1018,43 @@ class CloudService:
 
         headers = self._headers(key, token)
         headers["Prefer"] = "resolution=merge-duplicates,return=representation"
-        resp = httpx.post(
-            f"{url}/rest/v1/leaksee_backups",
-            params={"on_conflict": "user_uid"},
-            headers=headers,
-            json={
-                "user_uid": cloud_uid,
-                "email": session_info["email"],
-                "payload": payload,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            },
-            timeout=15.0,
-        )
+        body = {
+            "user_uid": cloud_uid,
+            "email": session_info["email"],
+            "payload": payload,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        resp = None
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                resp = httpx.post(
+                    f"{url}/rest/v1/leaksee_backups",
+                    params={"on_conflict": "user_uid"},
+                    headers=headers,
+                    json=body,
+                    timeout=15.0,
+                )
+                if resp.status_code >= 500 and attempt == 0:
+                    continue
+                break
+            except httpx.RequestError as exc:
+                last_exc = exc
+                if attempt == 0:
+                    continue
+                raise CloudServiceError(f"Network error during cloud sync: {exc}") from exc
+
+        if resp is None:
+            raise CloudServiceError(f"Cloud sync failed: {last_exc or 'No response'}")
+
         if resp.status_code >= 400:
-            raise CloudServiceError(f"Cloud backup upload failed: {self._extract_error(resp)}")
+            err_detail = self._extract_error(resp)
+            if resp.status_code == 404 or "PGRST205" in err_detail or "leaksee_backups" in err_detail.lower():
+                raise CloudServiceError(
+                    "Supabase 'leaksee_backups' table is missing. Run supabase/migrations/001_rls_security.sql in Supabase SQL Editor."
+                )
+            raise CloudServiceError(f"Cloud backup upload failed: {err_detail}")
 
         now_lbl = datetime.now().strftime("today, %I:%M %p").replace(" 0", " ")
         self._set_pref(user_id, "last_cloud_sync_timestamp", now_lbl)

@@ -51,12 +51,13 @@ Provides comprehensive financial intelligence matching Google Stitch:
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import csv
 from datetime import date, datetime, timedelta
 import logging
 import os
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Optional
 
 import flet as ft
 import flet_charts as fc
@@ -64,24 +65,18 @@ import flet_charts as fc
 from services.clock_service import clock_service
 
 from config.settings import (
-    COLOR_BACKGROUND,
     COLOR_CORAL_ACCENT,
     COLOR_EMERALD_ACCENT,
     COLOR_ERROR,
     COLOR_ON_PRIMARY,
-    COLOR_ON_SECONDARY,
     COLOR_ON_SURFACE,
     COLOR_ON_SURFACE_VARIANT,
     COLOR_OUTLINE,
     COLOR_OUTLINE_VARIANT,
     COLOR_PRIMARY,
-    COLOR_PRIMARY_CONTAINER,
-    COLOR_PRIMARY_FIXED,
     COLOR_SECONDARY,
-    COLOR_SECONDARY_CONTAINER,
     COLOR_SECONDARY_FIXED,
     COLOR_SURFACE_CARD,
-    COLOR_SURFACE_CONTAINER,
     COLOR_SURFACE_LOW,
     COLOR_TERTIARY_CONTAINER,
     CURRENCY_SYMBOLS,
@@ -476,16 +471,19 @@ class AnalyticsView:
         os.makedirs(data_dir, exist_ok=True)
         return data_dir
 
-    def _launch_save_picker(self, filename: str, data_bytes: bytes, ext: str) -> None:
+    def _launch_save_picker(self, filename: str, data_bytes: bytes, ext: str, *, entry_count: int = 0) -> None:
+        if not data_bytes:
+            self._show_snackbar("Export aborted: generated file was empty.", COLOR_ERROR)
+            return
         if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
             return
+
+        is_web = bool(getattr(self._page, "web", False))
 
         async def _save_async():
             try:
                 picker = ft.FilePicker()
-                if hasattr(self._page, "services") and picker not in self._page.services:
-                    self._page.services.append(picker)
-                    self._page.update()
+                await asyncio.sleep(0.05)
                 picked = await picker.save_file(
                     dialog_title=f"Save Audit {ext.upper()}",
                     file_name=filename,
@@ -493,10 +491,24 @@ class AnalyticsView:
                     allowed_extensions=[ext],
                     src_bytes=data_bytes,
                 )
-                if picked:
-                    self._show_snackbar(f"Saved {filename} to {picked}", "#10B981")
+                if is_web:
+                    self._show_snackbar(
+                        f"Download started: {filename} ({entry_count} entries)",
+                        "#10B981",
+                    )
+                elif picked:
+                    if not os.path.exists(picked) or os.path.getsize(picked) == 0:
+                        with open(picked, "wb") as f:
+                            f.write(data_bytes)
+                    self._show_snackbar(
+                        f"Saved {os.path.basename(picked)} to {picked}",
+                        "#10B981",
+                    )
+                else:
+                    self._show_snackbar("Export cancelled — no file was saved.", "#475569")
             except Exception as ex:
-                logger.warning("Native file save picker skipped/failed: %s", ex)
+                logger.warning("File save picker failed: %s", ex)
+                self._show_snackbar(f"Export failed: {ex}", COLOR_ERROR)
 
         try:
             self._page.run_task(_save_async)
@@ -582,11 +594,12 @@ class AnalyticsView:
             with open(pdf_path, "wb") as f:
                 f.write(pdf_bytes)
 
-            self._show_snackbar(
-                f"Audit PDF ready: {filename} ({len(filtered_entries)} entries)",
-                "#10B981",
-            )
-            self._launch_save_picker(filename, pdf_bytes, "pdf")
+            if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
+                self._show_snackbar(
+                    f"Audit PDF ready: {filename} ({len(filtered_entries)} entries)",
+                    "#10B981",
+                )
+            self._launch_save_picker(filename, pdf_bytes, "pdf", entry_count=len(filtered_entries))
             return pdf_path
         except Exception as ex:
             logger.error("Failed to export audit PDF: %s", ex, exc_info=True)
@@ -2258,11 +2271,12 @@ class AnalyticsView:
             with open(csv_path, "rb") as f:
                 csv_bytes = f.read()
 
-            self._show_snackbar(
-                f"Ledger exported: {filename} ({len(rows)} entries)",
-                "#10B981",
-            )
-            self._launch_save_picker(filename, csv_bytes, "csv")
+            if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
+                self._show_snackbar(
+                    f"Ledger exported: {filename} ({len(rows)} entries)",
+                    "#10B981",
+                )
+            self._launch_save_picker(filename, csv_bytes, "csv", entry_count=len(rows))
             return csv_path
         except Exception as ex:
             logger.error("Failed to export ledger CSV: %s", ex, exc_info=True)

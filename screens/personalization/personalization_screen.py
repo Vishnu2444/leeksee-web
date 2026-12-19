@@ -17,9 +17,9 @@ Matches Settings screen:
     - Financial Month Cycle selector dialog
     - Daily Expense Check reminder dialog
 - 4. Security & Cloud Ledger:
-    - Biometric / Face ID Login switch (persistent)
-    - Cloud Backup & Sync action with dynamic sync timestamp
-    - Export Financial Ledger dialog (CSV spreadsheet, Audit report, SQLite backup)
+    - Cloud Account (Email & Google OAuth PKCE)
+    - Cloud Backup & Sync action with genuine upload & sync timestamp
+    - Export Financial Ledger dialog (CSV, PDF, Excel .xlsx, Audit .txt, Snapshot & Import)
 - 5. Theme & Display:
     - Segmented buttons: Light, Dark, System
 - 6. Account Actions:
@@ -44,11 +44,9 @@ import flet as ft
 
 from config.settings import (
     APP_VERSION,
-    COLOR_BACKGROUND,
     COLOR_CORAL_ACCENT,
     COLOR_EMERALD_ACCENT,
     COLOR_ERROR,
-    COLOR_ERROR_CONTAINER,
     COLOR_ON_PRIMARY,
     COLOR_ON_SURFACE,
     COLOR_ON_SURFACE_VARIANT,
@@ -56,10 +54,8 @@ from config.settings import (
     COLOR_OUTLINE_VARIANT,
     COLOR_PRIMARY,
     COLOR_PRIMARY_CONTAINER,
-    COLOR_PRIMARY_FIXED,
     COLOR_SECONDARY,
     COLOR_SECONDARY_CONTAINER,
-    COLOR_SECONDARY_FIXED,
     COLOR_SURFACE_CARD,
     COLOR_SURFACE_CONTAINER,
     COLOR_SURFACE_LOW,
@@ -77,8 +73,16 @@ from services.cloud_service import CloudService, resolve_app_origin
 from services.profile_service import ProfileService
 from services.transaction_service import TransactionService
 from services.update_service import UpdateService
-from utils.security import bot_protection, mask_secret, redact_secrets, resolve_safe_export_path
-from utils.session_context import bind_page_user, get_session_user_id
+from utils.pdf_export import generate_audit_pdf_bytes
+from utils.security import (
+    bot_protection,
+    mask_secret,
+    redact_secrets,
+    resolve_safe_export_path,
+    validate_upload_file,
+)
+from utils.session_context import get_session_user_id
+from utils.xlsx_export import generate_ledger_xlsx_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +120,24 @@ class PersonalizationView:
         self._cycle_subtitle_text = ft.Text("Starts 1st of each month", size=11, color=COLOR_OUTLINE)
         self._daily_check_text = ft.Text("8:00 PM", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._daily_check_subtitle_text = ft.Text("Smart evening notification", size=11, color=COLOR_OUTLINE)
-        self._cloud_sync_time_text = ft.Text("Last synced today, 10:45 AM", size=11, color=COLOR_OUTLINE)
+        self._cloud_sync_time_text = ft.Text("Not synced yet", size=11, color=COLOR_OUTLINE)
+        self._sync_in_progress: bool = False
+        self._sync_spinner = ft.ProgressRing(width=13, height=13, stroke_width=2, visible=False)
+        self._sync_btn_label = ft.Text("Sync", size=12, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
+        self._sync_btn = ft.Container(
+            bgcolor=COLOR_SURFACE_CONTAINER,
+            border=ft.Border.all(1, COLOR_OUTLINE_VARIANT),
+            border_radius=14,
+            padding=ft.Padding.symmetric(horizontal=14, vertical=6),
+            ink=True,
+            on_click=self._on_cloud_sync_click,
+            content=ft.Row(
+                tight=True,
+                spacing=6,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[self._sync_spinner, self._sync_btn_label],
+            ),
+        )
         self._cloud_account_subtitle = ft.Text("Continue with Google to sync", size=11, color=COLOR_OUTLINE)
         self._cloud_account_pill = ft.Text("Google Sign-In", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._login_action_title = ft.Text("Continue with Google", size=14, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
@@ -127,19 +148,12 @@ class PersonalizationView:
         self._ota_pill = ft.Text("Check", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._export_path_pill_text = ft.Text("data/", size=11, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY)
         self._export_path_subtitle_text = ft.Text("Saved to project data/ folder", size=11, color=COLOR_OUTLINE)
-        self._file_picker = ft.FilePicker(on_result=self._on_file_picker_result)
-        self._on_dir_selected_callback: Optional[Callable[[str], None]] = None
 
-        # Switches for AI & Security
+        # Switches for AI & Automation
         self._smart_cat_switch = ft.Switch(
             value=True,
             active_color=COLOR_PRIMARY,
             on_change=lambda e: self._on_switch_toggle("smart_categorization_enabled", "Smart Categorization", e),
-        )
-        self._biometric_switch = ft.Switch(
-            value=False,
-            active_color=COLOR_PRIMARY,
-            on_change=lambda e: self._on_switch_toggle("biometric_enabled", "Biometric / Face ID Login", e),
         )
 
         # Dialog inputs
@@ -169,21 +183,6 @@ class PersonalizationView:
 
     def set_page(self, page: ft.Page) -> None:
         self._page = page
-
-    def _ensure_file_picker(self) -> None:
-        if self._page and hasattr(self._page, "overlay") and self._file_picker not in self._page.overlay:
-            self._page.overlay.append(self._file_picker)
-            try:
-                self._page.update()
-            except Exception:
-                pass
-
-    def _on_file_picker_result(self, e: ft.FilePickerResultEvent) -> None:
-        if e.path and self._on_dir_selected_callback:
-            try:
-                self._on_dir_selected_callback(e.path)
-            except Exception as ex:
-                logger.error("Error in file picker callback: %s", ex)
 
     def _on_clock_tick(self, now: datetime) -> None:
         """Handle real-time 1-second clock ticks."""
@@ -880,41 +879,86 @@ class PersonalizationView:
             except Exception:
                 pass
 
-    def _on_cloud_sync_click(self, e=None) -> None:
-        """Performs a real backup snapshot (local + Supabase Cloud when signed in) and updates sync timestamp."""
+    def _set_sync_loading(self, loading: bool) -> None:
+        self._sync_in_progress = loading
+        self._sync_spinner.visible = loading
+        self._sync_btn_label.value = "Syncing..." if loading else "Sync"
+        self._sync_btn.disabled = loading
         try:
-            now_str = datetime.now().strftime("today, %I:%M %p")
-            user_id = get_session_user_id(self._page, self._user)
-            if not user_id:
-                return
-            self._profile_service.set_preference(user_id, "last_cloud_sync_timestamp", now_str)
-            self._cloud_sync_time_text.value = f"Last synced {now_str}"
-
-            # Create local SQLite snapshot only when running SQLite locally
-            if not IS_POSTGRES and DATABASE_PATH.exists():
-                os.makedirs("data", exist_ok=True)
-                backup_path = os.path.abspath(os.path.join("data", "leaksee_cloud_sync_backup.db"))
-                shutil.copy2(DATABASE_PATH, backup_path)
-
-            # Also upload full snapshot to Supabase Cloud if signed in
-            cloud_msg = "Cloud backup complete! 100% ledger entries backed up."
-            sess = self._cloud_service.get_session_info(user_id)
-            if sess["configured"] and sess["signed_in"]:
-                res = self._cloud_service.backup_to_cloud(user_id)
-                cloud_msg = (
-                    f"Synced to Supabase Cloud ({res['transactions']} txns, "
-                    f"{res['subscriptions']} subs)!"
-                )
-
+            self._sync_btn.update()
+        except Exception:
             if self._page:
                 try:
-                    self._cloud_sync_time_text.update()
+                    self._page.update()
                 except Exception:
                     pass
-            self._show_snackbar(cloud_msg, COLOR_EMERALD_ACCENT)
+
+    def _on_cloud_sync_click(self, e=None) -> None:
+        """Perform genuine Supabase Cloud backup sync with loading lock and error handling."""
+        if self._sync_in_progress:
+            return
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            self._show_snackbar("Please sign in first before syncing.", COLOR_ERROR)
+            return
+
+        sess = self._cloud_service.get_session_info(user_id)
+        if not (sess["configured"] and sess["signed_in"]):
+            self._show_snackbar(
+                "Sign in with Google or Email in Cloud Account to sync backups to Supabase.",
+                COLOR_PRIMARY,
+            )
+            self._open_cloud_account_dialog()
+            return
+
+        def _apply_sync_result(res: dict) -> None:
+            synced_at = res.get("synced_at") or datetime.now().strftime("today, %I:%M %p").replace(" 0", " ")
+            self._cloud_sync_time_text.value = f"Last synced {synced_at}"
+            try:
+                self._cloud_sync_time_text.update()
+            except Exception:
+                pass
+            if not IS_POSTGRES and DATABASE_PATH.exists():
+                try:
+                    os.makedirs("data", exist_ok=True)
+                    backup_path = os.path.abspath(os.path.join("data", "leaksee_cloud_sync_backup.db"))
+                    shutil.copy2(DATABASE_PATH, backup_path)
+                except Exception:
+                    pass
+            self._show_snackbar(
+                f"Synced to Supabase Cloud ({res['transactions']} txns, "
+                f"{res['subscriptions']} subs, {res['categories']} categories)!",
+                COLOR_EMERALD_ACCENT,
+            )
+
+        if isinstance(self._page, ft.Page) and hasattr(self._page, "run_task"):
+            self._set_sync_loading(True)
+
+            async def _sync_async():
+                try:
+                    res = await asyncio.to_thread(self._cloud_service.backup_to_cloud, user_id)
+                    _apply_sync_result(res)
+                except Exception as ex:
+                    safe_err = redact_secrets(str(ex))
+                    logger.warning("Cloud sync failed for user_id=%s: %s", user_id, safe_err)
+                    self._show_snackbar(f"Sync failed: {safe_err}", COLOR_ERROR)
+                finally:
+                    self._set_sync_loading(False)
+
+            self._page.run_task(_sync_async)
+            return
+
+        # Synchronous fallback when called outside live Flet event loop (e.g. unit checks)
+        self._set_sync_loading(True)
+        try:
+            res = self._cloud_service.backup_to_cloud(user_id)
+            _apply_sync_result(res)
         except Exception as ex:
-            logger.error("Failed to sync: %s", ex, exc_info=True)
-            self._show_snackbar(f"Sync failed: {ex}", COLOR_ERROR)
+            safe_err = redact_secrets(str(ex))
+            logger.warning("Cloud sync failed for user_id=%s: %s", user_id, safe_err)
+            self._show_snackbar(f"Sync failed: {safe_err}", COLOR_ERROR)
+        finally:
+            self._set_sync_loading(False)
 
     def _open_cloud_account_dialog(self, e=None) -> None:
         """Open Cloud Account (Email & Google OAuth PKCE) + Cloud Backup/Restore dialog."""
@@ -1520,18 +1564,36 @@ class PersonalizationView:
                 pass
 
         def _on_browse(ev):
-            self._ensure_file_picker()
-            if hasattr(self, "_file_picker") and self._file_picker:
-                self._on_dir_selected_callback = lambda picked_dir: _set_path_value(picked_dir)
+            if getattr(self._page, "web", False):
+                self._show_snackbar(
+                    "Browser security manages export locations automatically via browser Downloads / Save As.",
+                    COLOR_PRIMARY,
+                )
+                return
+
+            if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
+                return
+
+            init_dir = path_input.value if (path_input.value and os.path.exists(path_input.value)) else downloads_dir
+
+            async def _browse_async():
                 try:
-                    init_dir = path_input.value if (path_input.value and os.path.exists(path_input.value)) else downloads_dir
-                    self._file_picker.get_directory_path(
+                    picker = ft.FilePicker()
+                    await asyncio.sleep(0.05)
+                    picked_dir = await picker.get_directory_path(
                         dialog_title="Select Export Download Folder",
                         initial_directory=init_dir,
                     )
+                    if picked_dir:
+                        _set_path_value(picked_dir)
                 except Exception as ex:
-                    logger.warning("Could not launch directory picker: %s", ex)
-                    self._show_snackbar("Folder browser unavailable in web mode; choose a preset or enter a server path.", COLOR_PRIMARY)
+                    logger.warning("Directory picker unavailable: %s", ex)
+                    self._show_snackbar(
+                        "Folder browser unavailable; choose a preset or enter a destination path.",
+                        COLOR_PRIMARY,
+                    )
+
+            self._page.run_task(_browse_async)
 
         def _save(ev):
             target = (path_input.value or "").strip()
@@ -1627,14 +1689,26 @@ class PersonalizationView:
         self._page.update()
 
     def _open_export_dialog(self, e=None) -> None:
-        """Opens interactive export options dialog."""
+        """Opens interactive export options dialog supporting CSV, PDF, Excel (.xlsx), TXT & Snapshot."""
         if not self._page or not self._user:
             return
+
+        is_web = bool(getattr(self._page, "web", False))
 
         def _export_csv_action(ev):
             dialog.open = False
             self._page.update()
             self._export_ledger_csv()
+
+        def _export_pdf_action(ev):
+            dialog.open = False
+            self._page.update()
+            self._export_ledger_pdf()
+
+        def _export_xlsx_action(ev):
+            dialog.open = False
+            self._page.update()
+            self._export_ledger_xlsx()
 
         def _export_audit_action(ev):
             dialog.open = False
@@ -1646,6 +1720,11 @@ class PersonalizationView:
             self._page.update()
             self._backup_database()
 
+        def _import_snapshot_action(ev):
+            dialog.open = False
+            self._page.update()
+            self._import_backup_snapshot()
+
         def _change_path_action(ev):
             dialog.open = False
             self._page.update()
@@ -1656,7 +1735,11 @@ class PersonalizationView:
             self._page.update()
 
         curr_dir = self._get_export_directory()
-        curr_dir_display = curr_dir if len(curr_dir) <= 36 else ("..." + curr_dir[-33:])
+        curr_dir_display = (
+            "Browser Save As / Downloads"
+            if is_web
+            else (curr_dir if len(curr_dir) <= 36 else ("..." + curr_dir[-33:]))
+        )
 
         path_card = ft.Container(
             bgcolor=f"{COLOR_PRIMARY}12",
@@ -1673,17 +1756,18 @@ class PersonalizationView:
                             ft.Column(
                                 spacing=1,
                                 controls=[
-                                    ft.Text("Download Destination", size=10, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY),
+                                    ft.Text("Save Destination", size=10, weight=ft.FontWeight.W_700, color=COLOR_PRIMARY),
                                     ft.Text(curr_dir_display, size=11, color=COLOR_ON_SURFACE, weight=ft.FontWeight.W_500),
                                 ],
                             ),
                         ],
                     ),
                     ft.TextButton(
-                        "Change",
-                        icon=ft.Icons.EDIT_OUTLINED,
+                        "Browser Managed" if is_web else "Choose Folder",
+                        icon=ft.Icons.INFO_OUTLINE if is_web else ft.Icons.EDIT_OUTLINED,
                         style=ft.ButtonStyle(padding=ft.Padding.symmetric(horizontal=8, vertical=4)),
-                        on_click=_change_path_action,
+                        on_click=_change_path_action if not is_web else None,
+                        disabled=is_web,
                     ),
                 ],
             ),
@@ -1698,144 +1782,305 @@ class PersonalizationView:
                     ft.Text("Export Financial Ledger", weight=ft.FontWeight.W_700, size=16),
                 ],
             ),
-            content=ft.Column(
-                tight=True,
-                spacing=8,
-                controls=[
-                    path_card,
-                    ft.ListTile(
-                        leading=ft.Container(
-                            width=36,
-                            height=36,
-                            border_radius=10,
-                            bgcolor=f"{COLOR_EMERALD_ACCENT}18",
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(ft.Icons.DESCRIPTION, color=COLOR_EMERALD_ACCENT, size=20),
+            content=ft.Container(
+                width=420,
+                content=ft.Column(
+                    tight=True,
+                    scroll=ft.ScrollMode.AUTO,
+                    spacing=6,
+                    controls=[
+                        path_card,
+                        ft.ListTile(
+                            leading=ft.Container(
+                                width=36,
+                                height=36,
+                                border_radius=10,
+                                bgcolor=f"{COLOR_PRIMARY}18",
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.TABLE_CHART, color=COLOR_PRIMARY, size=20),
+                            ),
+                            title=ft.Text("CSV Spreadsheet (.csv)", weight=ft.FontWeight.W_600, size=14),
+                            subtitle=ft.Text("Itemized transactions with running balance", size=11),
+                            on_click=_export_csv_action,
                         ),
-                        title=ft.Text("Audit Summary Report (.txt)", weight=ft.FontWeight.W_600, size=14),
-                        subtitle=ft.Text(f"Accounting statement with totals & categories. Saves to {os.path.basename(os.path.normpath(curr_dir)) or curr_dir}", size=11),
-                        on_click=_export_audit_action,
-                    ),
-                    ft.ListTile(
-                        leading=ft.Container(
-                            width=36,
-                            height=36,
-                            border_radius=10,
-                            bgcolor=f"{COLOR_PRIMARY}18",
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(ft.Icons.TABLE_CHART, color=COLOR_PRIMARY, size=20),
+                        ft.ListTile(
+                            leading=ft.Container(
+                                width=36,
+                                height=36,
+                                border_radius=10,
+                                bgcolor=f"{COLOR_CORAL_ACCENT}18",
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.PICTURE_AS_PDF, color=COLOR_CORAL_ACCENT, size=20),
+                            ),
+                            title=ft.Text("Financial Audit PDF (.pdf)", weight=ft.FontWeight.W_600, size=14),
+                            subtitle=ft.Text("Formatted PDF statement with credits, debits & closing balance", size=11),
+                            on_click=_export_pdf_action,
                         ),
-                        title=ft.Text("CSV Spreadsheet (.csv)", weight=ft.FontWeight.W_600, size=14),
-                        subtitle=ft.Text("Complete itemized transaction audit sheet for Excel, Numbers & Sheets", size=11),
-                        on_click=_export_csv_action,
-                    ),
-                    ft.ListTile(
-                        leading=ft.Container(
-                            width=36,
-                            height=36,
-                            border_radius=10,
-                            bgcolor=f"{COLOR_SECONDARY}18",
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(ft.Icons.STORAGE, color=COLOR_SECONDARY, size=20),
+                        ft.ListTile(
+                            leading=ft.Container(
+                                width=36,
+                                height=36,
+                                border_radius=10,
+                                bgcolor=f"{COLOR_EMERALD_ACCENT}18",
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.GRID_ON, color=COLOR_EMERALD_ACCENT, size=20),
+                            ),
+                            title=ft.Text("Excel Workbook (.xlsx)", weight=ft.FontWeight.W_600, size=14),
+                            subtitle=ft.Text("Multi-sheet Excel ledger (Summary + Itemized Ledger)", size=11),
+                            on_click=_export_xlsx_action,
                         ),
-                        title=ft.Text("Cloud JSON Snapshot (.json)" if IS_POSTGRES else "Full SQLite Backup (.db)", weight=ft.FontWeight.W_600, size=14),
-                        subtitle=ft.Text(
-                            "Export your personal ledger & settings snapshot"
-                            if IS_POSTGRES
-                            else "Encrypted portable snapshot of your local database for safekeeping",
-                            size=11,
+                        ft.ListTile(
+                            leading=ft.Container(
+                                width=36,
+                                height=36,
+                                border_radius=10,
+                                bgcolor=f"{COLOR_PRIMARY}12",
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.DESCRIPTION, color=COLOR_PRIMARY, size=20),
+                            ),
+                            title=ft.Text("Audit Summary Report (.txt)", weight=ft.FontWeight.W_600, size=14),
+                            subtitle=ft.Text("Plain-text accounting summary", size=11),
+                            on_click=_export_audit_action,
                         ),
-                        on_click=_backup_db_action,
-                    ),
-                    ft.ListTile(
-                        leading=ft.Container(
-                            width=36,
-                            height=36,
-                            border_radius=10,
-                            bgcolor=f"{COLOR_PRIMARY}10",
-                            alignment=ft.Alignment.CENTER,
-                            content=ft.Icon(ft.Icons.DRIVE_FILE_MOVE_OUTLINED, color=COLOR_PRIMARY, size=20),
+                        ft.ListTile(
+                            leading=ft.Container(
+                                width=36,
+                                height=36,
+                                border_radius=10,
+                                bgcolor=f"{COLOR_SECONDARY}18",
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.STORAGE, color=COLOR_SECONDARY, size=20),
+                            ),
+                            title=ft.Text("Personal JSON Snapshot (.json)" if IS_POSTGRES else "Full SQLite Backup (.db)", weight=ft.FontWeight.W_600, size=14),
+                            subtitle=ft.Text(
+                                "Portable backup of your categories, budgets, transactions & subscriptions"
+                                if IS_POSTGRES
+                                else "Portable snapshot of your local database for safekeeping",
+                                size=11,
+                            ),
+                            on_click=_backup_db_action,
                         ),
-                        title=ft.Text("Change Download Path", weight=ft.FontWeight.W_600, size=14),
-                        subtitle=ft.Text("Select custom folder, Downloads, or Desktop destination", size=11),
-                        on_click=_change_path_action,
-                    ),
-                ],
+                        ft.ListTile(
+                            leading=ft.Container(
+                                width=36,
+                                height=36,
+                                border_radius=10,
+                                bgcolor=f"{COLOR_PRIMARY}10",
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.UPLOAD_FILE, color=COLOR_PRIMARY, size=20),
+                            ),
+                            title=ft.Text("Import / Restore Backup (.json)", weight=ft.FontWeight.W_600, size=14),
+                            subtitle=ft.Text("Pick a previously exported .json snapshot to merge into your account", size=11),
+                            on_click=_import_snapshot_action,
+                        ),
+                    ],
+                ),
             ),
             actions=[
-                ft.TextButton("Change Download Path", icon=ft.Icons.FOLDER_OPEN, on_click=_change_path_action),
                 ft.TextButton("Cancel", on_click=_cancel),
             ],
-            actions_alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+            actions_alignment=ft.MainAxisAlignment.END,
         )
         self._page.overlay.append(dialog)
         dialog.open = True
         self._page.update()
 
-    def _launch_browser_download(self, filename: str, data_bytes: bytes, ext: str) -> None:
+    def _save_export_with_picker(
+        self,
+        filename: str,
+        data_bytes: bytes,
+        ext: str,
+        *,
+        label: str = "Export",
+    ) -> str:
+        """
+        Save exported bytes cleanly across Desktop (native Save As dialog) and Web
+        (browser download / Save As), handling cancellations without false success messages.
+        """
+        if not data_bytes:
+            self._show_snackbar(f"{label} aborted: generated file was empty.", COLOR_ERROR)
+            return ""
+
         if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
-            return
+            export_dir = self._get_export_directory()
+            os.makedirs(export_dir, exist_ok=True)
+            out_path = str(
+                resolve_safe_export_path(
+                    Path(export_dir),
+                    filename,
+                    allowed_extensions={f".{ext.lower()}"},
+                )
+            )
+            with open(out_path, "wb") as f:
+                f.write(data_bytes)
+            self._show_snackbar(f"{label} saved to {out_path}!", COLOR_EMERALD_ACCENT)
+            return out_path
+
+        is_web = bool(getattr(self._page, "web", False))
+        init_dir = None
+        if not is_web:
+            cand = self._get_export_directory()
+            if cand and os.path.isdir(cand):
+                init_dir = cand
+            else:
+                dl_dir = str(Path.home() / "Downloads")
+                init_dir = dl_dir if os.path.isdir(dl_dir) else None
 
         async def _save_async():
             try:
                 picker = ft.FilePicker()
-                if hasattr(self._page, "services") and picker not in self._page.services:
-                    self._page.services.append(picker)
-                    self._page.update()
-                await picker.save_file(
-                    dialog_title=f"Download {ext.upper()}",
+                await asyncio.sleep(0.05)
+                picked_path = await picker.save_file(
+                    dialog_title=f"Save {label} ({ext.upper()})",
                     file_name=filename,
+                    initial_directory=init_dir,
                     file_type=ft.FilePickerFileType.CUSTOM,
-                    allowed_extensions=[ext],
+                    allowed_extensions=[ext.lower()],
                     src_bytes=data_bytes,
                 )
+                if is_web:
+                    self._show_snackbar(
+                        f"Download started: {filename} ({len(data_bytes):,} bytes)",
+                        COLOR_EMERALD_ACCENT,
+                    )
+                elif picked_path:
+                    if not os.path.exists(picked_path) or os.path.getsize(picked_path) == 0:
+                        with open(picked_path, "wb") as f:
+                            f.write(data_bytes)
+                    parent_dir = os.path.dirname(os.path.abspath(picked_path))
+                    if parent_dir:
+                        self._set_export_directory(parent_dir)
+                    self._show_snackbar(
+                        f"Saved {os.path.basename(picked_path)} to {picked_path}",
+                        COLOR_EMERALD_ACCENT,
+                    )
+                else:
+                    self._show_snackbar("Export cancelled — no file was saved.", COLOR_OUTLINE)
             except Exception as ex:
-                logger.warning("Browser download trigger skipped/failed: %s", ex)
+                logger.warning("File save picker failed: %s", ex)
+                self._show_snackbar(f"{label} failed: {ex}", COLOR_ERROR)
 
         try:
             self._page.run_task(_save_async)
         except Exception as ex:
-            logger.warning("Could not schedule browser download task: %s", ex)
+            logger.warning("Could not schedule save picker task: %s", ex)
+            self._show_snackbar(f"Could not open save dialog: {ex}", COLOR_ERROR)
+        return filename
+
+    def _import_backup_snapshot(self, e=None) -> None:
+        """Open FilePicker to choose a JSON snapshot and restore it idempotently for the active user."""
+        user_id = get_session_user_id(self._page, self._user)
+        if not user_id:
+            self._show_snackbar("Please sign in before restoring a backup.", COLOR_ERROR)
+            return
+        if not isinstance(self._page, ft.Page) or not hasattr(self._page, "run_task"):
+            return
+
+        async def _pick_and_restore():
+            try:
+                picker = ft.FilePicker()
+                await asyncio.sleep(0.05)
+                picked_files = await picker.pick_files(
+                    dialog_title="Select Leaksee JSON Backup",
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=["json"],
+                    allow_multiple=False,
+                    with_data=True,
+                )
+                if not picked_files:
+                    self._show_snackbar("Import cancelled — no file was selected.", COLOR_OUTLINE)
+                    return
+
+                picked = picked_files[0]
+                raw_bytes = getattr(picked, "bytes", None)
+                if not raw_bytes and getattr(picked, "path", None) and os.path.exists(picked.path):
+                    with open(picked.path, "rb") as f:
+                        raw_bytes = f.read()
+                if not raw_bytes:
+                    self._show_snackbar("Selected file was empty or unreadable.", COLOR_ERROR)
+                    return
+
+                safe_name = validate_upload_file(
+                    getattr(picked, "name", None) or "backup.json",
+                    bytes(raw_bytes),
+                    allowed_extensions={".json"},
+                )
+                import json
+                snapshot = json.loads(bytes(raw_bytes).decode("utf-8"))
+                counts = await asyncio.to_thread(
+                    self._cloud_service.restore_from_cloud,
+                    user_id,
+                    snapshot,
+                )
+                self.refresh()
+                self._show_snackbar(
+                    f"Imported {safe_name}: {counts['transactions']} txns, "
+                    f"{counts['subscriptions']} subs, {counts['categories']} categories!",
+                    COLOR_EMERALD_ACCENT,
+                )
+            except Exception as ex:
+                logger.warning("Snapshot import failed: %s", redact_secrets(str(ex)))
+                self._show_snackbar(f"Import failed: {redact_secrets(str(ex))}", COLOR_ERROR)
+
+        self._page.run_task(_pick_and_restore)
+
+    def _build_chrono_ledger(self, user_id: int) -> tuple[list, int, int, int]:
+        txns = self._transaction_service.list_transactions(user_id=user_id)
+        chrono_txns = sorted(txns, key=lambda t: (t.transaction_date, t.id))
+        running_bal = 0
+        total_income = 0
+        total_expense = 0
+        journal: list = []
+        for t in chrono_txns:
+            if t.transaction_type == TransactionType.INCOME:
+                running_bal += t.amount_paise
+                total_income += t.amount_paise
+            else:
+                running_bal -= t.amount_paise
+                total_expense += t.amount_paise
+            journal.append((t, running_bal))
+        return journal, total_income, total_expense, running_bal
 
     def _export_ledger_csv(self) -> str:
-        """Exports itemized transactions to CSV in configured download directory."""
+        """Export itemized transactions to CSV via native Save As / browser download."""
         try:
-            export_dir = self._get_export_directory()
-            os.makedirs(export_dir, exist_ok=True)
+            import io
             user_id = get_session_user_id(self._page, self._user)
             if not user_id:
                 return ""
             cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
-            txns = self._transaction_service.list_transactions(user_id=user_id)
+            journal, _, _, _ = self._build_chrono_ledger(user_id)
             date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            csv_path = str(
-                resolve_safe_export_path(
-                    Path(export_dir),
-                    f"leaksee_ledger_{date_str}.csv",
-                    allowed_extensions={".csv"},
-                )
-            )
+            filename = f"leaksee_ledger_{date_str}.csv"
 
             def _csv_safe(val: str) -> str:
                 if val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
                     return "'" + val
                 return val
 
-            rows = []
-            running_bal = 0
-            chrono_txns = sorted(txns, key=lambda t: (t.transaction_date, t.id))
-            for t in chrono_txns:
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow([
+                "Transaction_ID",
+                "Date",
+                "Type",
+                "Description",
+                "Category",
+                f"Debit_{cur}",
+                f"Credit_{cur}",
+                f"Running_Balance_{cur}",
+                "Notes",
+            ])
+            for t, running_bal in journal:
                 amt = t.amount_paise / 100
                 if t.transaction_type == TransactionType.INCOME:
-                    running_bal += t.amount_paise
                     debit = ""
                     credit = f"{amt:.2f}"
                 else:
-                    running_bal -= t.amount_paise
                     debit = f"{amt:.2f}"
                     credit = ""
                 cat_name = t.category.name if t.category else "General"
-                rows.append([
+                writer.writerow([
                     t.id,
                     t.transaction_date.strftime("%Y-%m-%d"),
                     t.transaction_type.value,
@@ -1847,42 +2092,82 @@ class PersonalizationView:
                     _csv_safe(t.notes or ""),
                 ])
 
-            with open(csv_path, mode="w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f)
-                writer.writerow([
-                    "Transaction_ID",
-                    "Date",
-                    "Type",
-                    "Description",
-                    "Category",
-                    f"Debit_{cur}",
-                    f"Credit_{cur}",
-                    f"Running_Balance_{cur}",
-                    "Notes",
-                ])
-                writer.writerows(rows)
-
-            with open(csv_path, "rb") as f:
-                csv_bytes = f.read()
-            self._show_snackbar(f"Exported {len(rows)} entries to {csv_path}!", COLOR_EMERALD_ACCENT)
-            self._launch_browser_download(os.path.basename(csv_path), csv_bytes, "csv")
-            return csv_path
+            csv_bytes = buf.getvalue().encode("utf-8")
+            return self._save_export_with_picker(filename, csv_bytes, "csv", label="CSV Export")
         except Exception as ex:
             logger.error("Failed to export CSV: %s", ex, exc_info=True)
-            self._show_snackbar(f"Export failed: {ex}", COLOR_ERROR)
+            self._show_snackbar(f"CSV export failed: {ex}", COLOR_ERROR)
+            return ""
+
+    def _export_ledger_pdf(self) -> str:
+        """Export formatted Audit PDF via native Save As / browser download."""
+        try:
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return ""
+            cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
+            journal, total_income, total_expense, closing_bal = self._build_chrono_ledger(user_id)
+            pdf_bytes = generate_audit_pdf_bytes(
+                user_name=self._user.name if self._user else "User",
+                profession=self._user.profession if self._user else "Individual",
+                currency=cur,
+                start_date=None,
+                end_date=None,
+                opening_balance_paise=0,
+                total_credits_paise=total_income,
+                total_debits_paise=total_expense,
+                closing_balance_paise=closing_bal,
+                entries=list(reversed(journal)),
+            )
+            date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+            return self._save_export_with_picker(
+                f"leaksee_audit_{date_str}.pdf",
+                pdf_bytes,
+                "pdf",
+                label="PDF Export",
+            )
+        except Exception as ex:
+            logger.error("Failed to export PDF: %s", ex, exc_info=True)
+            self._show_snackbar(f"PDF export failed: {ex}", COLOR_ERROR)
+            return ""
+
+    def _export_ledger_xlsx(self) -> str:
+        """Export 2-sheet Excel (.xlsx) workbook via native Save As / browser download."""
+        try:
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
+                return ""
+            cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
+            journal, total_income, total_expense, closing_bal = self._build_chrono_ledger(user_id)
+            xlsx_bytes = generate_ledger_xlsx_bytes(
+                user_name=self._user.name if self._user else "User",
+                currency=cur,
+                entries=journal,
+                total_income_paise=total_income,
+                total_expense_paise=total_expense,
+                closing_balance_paise=closing_bal,
+            )
+            date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+            return self._save_export_with_picker(
+                f"leaksee_ledger_{date_str}.xlsx",
+                xlsx_bytes,
+                "xlsx",
+                label="Excel Export",
+            )
+        except Exception as ex:
+            logger.error("Failed to export Excel XLSX: %s", ex, exc_info=True)
+            self._show_snackbar(f"Excel export failed: {ex}", COLOR_ERROR)
             return ""
 
     def _export_audit_report(self) -> str:
-        """Exports formatted text audit summary to configured download directory."""
+        """Export formatted text audit summary via native Save As / browser download."""
         try:
-            export_dir = self._get_export_directory()
-            os.makedirs(export_dir, exist_ok=True)
             user_id = get_session_user_id(self._page, self._user)
             if not user_id:
                 return ""
             cur = self._user.currency if (self._user and self._user.currency) else DEFAULT_CURRENCY
             date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            report_path = os.path.abspath(os.path.join(export_dir, f"leaksee_audit_report_{date_str}.txt"))
+            filename = f"leaksee_audit_report_{date_str}.txt"
 
             txns = self._transaction_service.list_transactions(user_id=user_id)
             total_income = sum(t.amount_paise for t in txns if t.transaction_type == TransactionType.INCOME)
@@ -1896,7 +2181,6 @@ class PersonalizationView:
                 f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
                 f"Account: {self._user.name if self._user else 'User'} ({self._user.profession if self._user else 'Individual'})",
                 f"Currency: {cur}",
-                f"Location: {report_path}",
                 "------------------------------------------------------------",
                 "FINANCIAL POSITION SUMMARY:",
                 f"  Total Inflow / Income : {cur} {total_income / 100:,.2f}",
@@ -1912,59 +2196,43 @@ class PersonalizationView:
                 lines.append(f"  {t.transaction_date} | {t.transaction_type.value:<7} | {cur} {sign}{t.amount_paise/100:8.2f} | {cat:<15} | {t.description or ''}")
 
             lines.append("============================================================")
-            lines.append("End of Audit Report — Verified by Leaksee Offline Engine")
+            lines.append("End of Audit Report — Verified by Leaksee Ledger Engine")
 
-            report_body = "\n".join(lines)
-            with open(report_path, mode="w", encoding="utf-8") as f:
-                f.write(report_body)
-
-            self._show_snackbar(f"Audit report saved to: {report_path}!", COLOR_EMERALD_ACCENT)
-            self._launch_browser_download(os.path.basename(report_path), report_body.encode("utf-8"), "txt")
-            return report_path
+            report_bytes = "\n".join(lines).encode("utf-8")
+            return self._save_export_with_picker(filename, report_bytes, "txt", label="Audit Report")
         except Exception as ex:
             logger.error("Failed to generate audit report: %s", ex, exc_info=True)
             self._show_snackbar(f"Audit generation failed: {ex}", COLOR_ERROR)
             return ""
 
     def _backup_database(self) -> str:
-        """Creates copy of database file (or JSON snapshot in PostgreSQL mode)."""
+        """Export personal JSON snapshot (PostgreSQL) or SQLite backup via Save As / browser download."""
         try:
-            if IS_POSTGRES:
-                user_id = get_session_user_id(self._page, self._user)
-                if not user_id:
-                    return ""
-                import json
-                export_dir = self._get_export_directory()
-                os.makedirs(export_dir, exist_ok=True)
-                date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-                snap_path = str(
-                    resolve_safe_export_path(
-                        Path(export_dir),
-                        f"leaksee_snapshot_{date_str}.json",
-                        allowed_extensions={".json"},
-                    )
-                )
-                payload = self._cloud_service.build_backup_payload(user_id)
-                body = json.dumps(payload, indent=2)
-                with open(snap_path, "w", encoding="utf-8") as f:
-                    f.write(body)
-                self._show_snackbar("Personal JSON snapshot exported!", COLOR_EMERALD_ACCENT)
-                self._launch_browser_download(os.path.basename(snap_path), body.encode("utf-8"), "json")
-                return snap_path
-            export_dir = self._get_export_directory()
-            os.makedirs(export_dir, exist_ok=True)
-            date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_path = os.path.abspath(os.path.join(export_dir, f"leaksee_backup_{date_str}.db"))
-            if DATABASE_PATH.exists():
-                shutil.copy2(DATABASE_PATH, backup_path)
-                with open(backup_path, "rb") as f:
-                    db_bytes = f.read()
-                self._show_snackbar(f"Database backed up to {backup_path}!", COLOR_EMERALD_ACCENT)
-                self._launch_browser_download(os.path.basename(backup_path), db_bytes, "db")
-                return backup_path
-            else:
-                self._show_snackbar("Database file is initialized in-memory or empty.", COLOR_PRIMARY)
+            user_id = get_session_user_id(self._page, self._user)
+            if not user_id:
                 return ""
+            date_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+            if IS_POSTGRES:
+                import json
+                payload = self._cloud_service.build_backup_payload(user_id)
+                body_bytes = json.dumps(payload, indent=2).encode("utf-8")
+                return self._save_export_with_picker(
+                    f"leaksee_snapshot_{date_str}.json",
+                    body_bytes,
+                    "json",
+                    label="JSON Snapshot",
+                )
+            if DATABASE_PATH.exists():
+                with open(DATABASE_PATH, "rb") as f:
+                    db_bytes = f.read()
+                return self._save_export_with_picker(
+                    f"leaksee_backup_{date_str}.db",
+                    db_bytes,
+                    "db",
+                    label="Database Backup",
+                )
+            self._show_snackbar("Database file is initialized in-memory or empty.", COLOR_PRIMARY)
+            return ""
         except Exception as ex:
             logger.error("Failed to backup database: %s", ex, exc_info=True)
             self._show_snackbar(f"Backup failed: {ex}", COLOR_ERROR)
@@ -2390,36 +2658,6 @@ class PersonalizationView:
                 controls=[
                     ft.Text("Security & Cloud Ledger", size=15, weight=ft.FontWeight.W_700, color=text_col),
                     ft.Divider(color=c["glass_border_subtle"], height=12),
-                    # Biometric Switch Row
-                    ft.Container(
-                        padding=ft.Padding.symmetric(vertical=8),
-                        content=ft.Row(
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            controls=[
-                                ft.Row(
-                                    spacing=12,
-                                    controls=[
-                                        ft.Container(
-                                            width=38,
-                                            height=38,
-                                            border_radius=12,
-                                            bgcolor=ft.Colors.with_opacity(0.18, primary_col),
-                                            alignment=ft.Alignment.CENTER,
-                                            content=ft.Icon(ft.Icons.FINGERPRINT, color=primary_col, size=18),
-                                        ),
-                                        ft.Column(
-                                            spacing=2,
-                                            controls=[
-                                                ft.Text("Biometric / Face ID Login", size=13, weight=ft.FontWeight.W_600, color=text_col),
-                                                ft.Text("Secure access via hardware key", size=11, color=sub_col),
-                                            ],
-                                        ),
-                                    ],
-                                ),
-                                self._biometric_switch,
-                            ],
-                        ),
-                    ),
                     # Cloud Account (Email & Google OAuth) Row
                     ft.Container(
                         padding=ft.Padding.symmetric(vertical=8),
@@ -2490,14 +2728,7 @@ class PersonalizationView:
                                         ),
                                     ],
                                 ),
-                                ft.ElevatedButton(
-                                    "Sync",
-                                    bgcolor=input_bg,
-                                    color=primary_col,
-                                    height=32,
-                                    border_radius=14,
-                                    on_click=self._on_cloud_sync_click,
-                                ),
+                                self._sync_btn,
                             ],
                         ),
                     ),
@@ -2879,7 +3110,11 @@ class PersonalizationView:
 
             # Sync Switches with persisted preferences
             self._smart_cat_switch.value = (self._profile_service.get_preference(user_id, "smart_categorization_enabled", "true") or "").lower() == "true"
-            self._biometric_switch.value = (self._profile_service.get_preference(user_id, "biometric_enabled", "false") or "").lower() == "true"
+
+            # Style sync button with active theme
+            self._sync_btn.bgcolor = c["glass_pill"]
+            self._sync_btn.border = ft.Border.all(1, c["glass_border_subtle"])
+            self._sync_btn_label.color = primary_col
 
             # Sync preference pills and dynamic subtitles
             cycle_pref = self._profile_service.get_preference(user_id, "financial_cycle_start_day", "1")
@@ -2897,8 +3132,13 @@ class PersonalizationView:
             self._daily_check_text.value = daily_check_val
             self._daily_check_subtitle_text.value = "Reminders disabled" if daily_check_val == "Off" else f"Smart reminder at {daily_check_val}"
 
-            last_sync = self._profile_service.get_preference(user_id, "last_cloud_sync_timestamp", "today, 10:45 AM")
-            self._cloud_sync_time_text.value = f"Last synced {last_sync}"
+            last_sync = self._profile_service.get_preference(user_id, "last_cloud_sync_timestamp", "")
+            if last_sync:
+                self._cloud_sync_time_text.value = f"Last synced {last_sync}"
+            elif IS_POSTGRES:
+                self._cloud_sync_time_text.value = "PostgreSQL live • Tap Sync for snapshot"
+            else:
+                self._cloud_sync_time_text.value = "Not synced yet"
 
             # Sync Cloud Account & Storage Optimization status
             try:
@@ -2937,14 +3177,18 @@ class PersonalizationView:
             except Exception:
                 pass
 
-            export_pref = self._profile_service.get_preference(user_id, "export_download_path", "")
-            if export_pref and export_pref.strip():
-                dir_name = os.path.basename(os.path.normpath(export_pref)) or export_pref
-                self._export_path_pill_text.value = dir_name[:14]
-                self._export_path_subtitle_text.value = f"Saved to {export_pref}"
+            if getattr(self._page, "web", False):
+                self._export_path_pill_text.value = "Browser"
+                self._export_path_subtitle_text.value = "Browser manages save location / Downloads"
             else:
-                self._export_path_pill_text.value = "data/"
-                self._export_path_subtitle_text.value = "Saved to project data/ folder"
+                export_pref = self._profile_service.get_preference(user_id, "export_download_path", "")
+                if export_pref and export_pref.strip():
+                    dir_name = os.path.basename(os.path.normpath(export_pref)) or export_pref
+                    self._export_path_pill_text.value = dir_name[:14]
+                    self._export_path_subtitle_text.value = f"Saved to {export_pref}"
+                else:
+                    self._export_path_pill_text.value = "data/"
+                    self._export_path_subtitle_text.value = "Saved to project data/ folder"
 
             self._update_theme_buttons()
             if self._page:
