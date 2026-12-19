@@ -141,11 +141,15 @@ if not hasattr(ft, "app") and hasattr(ft, "run"):
 #    and Server Header Trimming (Item 17).
 try:
     import inspect
+    import logging
     import os
+    from urllib.parse import urlparse
     import fastapi
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse, RedirectResponse
     from utils.security import harden_set_cookie_header
+
+    _oauth_log = logging.getLogger("leaksee.oauth")
 
     _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
 
@@ -215,7 +219,7 @@ try:
             response.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
             response.headers.setdefault(
                 "Content-Security-Policy",
-                "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
+                "default-src 'self' https: wss: ws: data: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; "
                 "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';",
             )
             if proto == "https" or self._force_https():
@@ -356,12 +360,20 @@ try:
                 cookie_kw = build_secure_cookie_kwargs(is_https=https_flag, max_age=900)
                 resp.set_cookie("leaksee_pkce", pkce_cookie, **cookie_kw)
                 resp.delete_cookie("leaksee_auth_err", path="/")
+                _oauth_log.info(
+                    "oauth.redirect.initiated route=/auth/google/start sid_prefix=%s target_host=%s",
+                    (sid or "")[:8],
+                    urlparse(auth_url).netloc,
+                )
                 return resp
             except Exception as exc:
-                err_cookie = sign_session_token(
-                    {"msg": redact_secrets(str(exc))[:220]},
-                    ttl_seconds=120,
+                safe_msg = redact_secrets(str(exc))[:220]
+                _oauth_log.warning(
+                    "oauth.redirect.failed stage=google_start route=/auth/google/start exc_type=%s err=%s",
+                    type(exc).__name__,
+                    safe_msg,
                 )
+                err_cookie = sign_session_token({"msg": safe_msg}, ttl_seconds=120)
                 resp = RedirectResponse(url="/", status_code=302)
                 resp.set_cookie(
                     "leaksee_auth_err",
@@ -379,9 +391,25 @@ try:
         ):
             from services.cloud_service import CloudService
             https_flag = _is_https_request(request)
+            raw_pkce = request.cookies.get("leaksee_pkce")
+            pkce_claims = verify_session_token(raw_pkce)
+            _oauth_log.info(
+                "oauth.callback.received route=/auth/callback has_code=%s has_error=%s has_pkce_cookie=%s pkce_valid=%s",
+                bool(code),
+                bool(error or error_description),
+                bool(raw_pkce),
+                bool(pkce_claims and pkce_claims.get("sid")),
+            )
 
-            def _err_redirect(msg: str) -> RedirectResponse:
-                err_tok = sign_session_token({"msg": redact_secrets(msg)[:220]}, ttl_seconds=120)
+            def _err_redirect(msg: str, *, stage: str, exc_type: str = "OAuthError") -> RedirectResponse:
+                safe_msg = redact_secrets(msg)[:220]
+                _oauth_log.warning(
+                    "oauth.callback.failed stage=%s route=/auth/callback exc_type=%s err=%s",
+                    stage,
+                    exc_type,
+                    safe_msg,
+                )
+                err_tok = sign_session_token({"msg": safe_msg}, ttl_seconds=120)
                 r = RedirectResponse(url="/", status_code=302)
                 r.delete_cookie("leaksee_pkce", path="/")
                 r.set_cookie(
@@ -392,9 +420,8 @@ try:
                 return r
 
             if error or error_description:
-                return _err_redirect(error_description or error)
+                return _err_redirect(error_description or error, stage="provider_error")
 
-            pkce_claims = verify_session_token(request.cookies.get("leaksee_pkce"))
             if code and pkce_claims and pkce_claims.get("sid"):
                 try:
                     cloud = CloudService()
@@ -415,13 +442,22 @@ try:
                         sess_tok,
                         **build_secure_cookie_kwargs(is_https=https_flag, max_age=60 * 60 * 24 * 7),
                     )
+                    _oauth_log.info(
+                        "oauth.session.established route=/auth/callback app_user_id=%s cookie_set=True redirect=/",
+                        res["user_id"],
+                    )
                     return resp
                 except Exception as exc:
-                    return _err_redirect(f"Google Sign-In failed: {exc}")
+                    return _err_redirect(
+                        f"Google Sign-In failed: {exc}",
+                        stage="pkce_exchange",
+                        exc_type=type(exc).__name__,
+                    )
 
             if code:
                 return _err_redirect(
-                    "Google Sign-In session cookie missing or expired. Please click Continue with Google again."
+                    "Google Sign-In session cookie missing or expired. Please click Continue with Google again.",
+                    stage="pkce_cookie_missing",
                 )
 
             # Non-code / stray callback visit

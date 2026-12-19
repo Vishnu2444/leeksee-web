@@ -1232,6 +1232,11 @@ def main(page: ft.Page) -> None:
         _update_nav_ui()
         page.add(shell_wrapper)
         page.update()
+        logger.info(
+            "oauth.navigation.dashboard_completed multi_user=%s uid=%s",
+            is_multi_user_mode(),
+            resolve_active_user_id(page=page),
+        )
         if not skip_oauth_check:
             boot_route = getattr(page, "route", "") or ""
             if "code=" not in boot_route and "error=" not in boot_route:

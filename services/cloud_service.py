@@ -385,8 +385,16 @@ class CloudService:
             self._set_pref(resolved_user_id, "cloud_user_email", email)
             self._set_pref(resolved_user_id, "cloud_user_id", cloud_uid)
             self._set_pref(resolved_user_id, "cloud_auth_provider", provider)
+            self._set_pref(resolved_user_id, "auth_gate_pending", "false")
             if email:
                 self._set_pref(resolved_user_id, "user_email", email)
+
+        logger.info(
+            "oauth.user.identified provider=%s app_user_id=%s has_auth_uid=%s",
+            provider,
+            resolved_user_id,
+            bool(cloud_uid),
+        )
 
         return trim_sensitive_dict(
             {
@@ -626,6 +634,7 @@ class CloudService:
         ttl_seconds: int = 900,
     ) -> Dict[str, str]:
         """Create persistent encrypted one-time PKCE state in DB and return metadata."""
+        logger.info("oauth.initiate.started has_uid=%s", bool(user_id))
         raw_redirect = redirect_url.strip() if redirect_url else resolve_oauth_redirect_url(page_url, page=page)
         cb_url = validate_https_url(raw_redirect, allow_localhost=True)
         verifier, challenge = generate_pkce_pair()
@@ -663,6 +672,13 @@ class CloudService:
             self._set_pref(valid_uid, "oauth_redirect_uri", cb_url)
             self._set_pref(valid_uid, "oauth_pkce_mode", mode)
 
+        logger.info(
+            "oauth.authorize_url.generated sid_prefix=%s mode=%s redirect_uri=%s",
+            state_token[:8],
+            mode,
+            cb_url,
+        )
+
         return {
             "state_token": state_token,
             "authorize_url": auth_url,
@@ -674,10 +690,18 @@ class CloudService:
         """Reconstruct Google OAuth authorize URL for a pending ``state_token``."""
         clean_state = (state_token or "").strip()
         if not clean_state:
+            logger.warning("oauth.pkce_state.lookup sid_prefix=missing found=False")
             raise CloudServiceError("Missing OAuth state token.")
         with get_session() as session:
             rec = session.get(OAuthPKCEState, clean_state)
-            if rec is None or rec.expires_at < utcnow():
+            is_expired = bool(rec is not None and rec.expires_at < utcnow())
+            logger.info(
+                "oauth.pkce_state.lookup sid_prefix=%s found=%s expired=%s",
+                clean_state[:8],
+                rec is not None,
+                is_expired,
+            )
+            if rec is None or is_expired:
                 raise CloudServiceError("OAuth session expired. Please try Google Sign-In again.")
             verifier = decrypt_sensitive(rec.code_verifier)
             digest = hashlib.sha256(verifier.encode("ascii")).digest()
@@ -712,13 +736,20 @@ class CloudService:
     ) -> Dict[str, Any]:
         clean_code = extract_oauth_code(auth_code)
         if not clean_code:
+            logger.warning("oauth.token_exchange.failed stage=validate_code reason=missing_code")
             raise CloudServiceError("Authorization code is missing.")
 
         url, key = self.get_supabase_config(user_id)
+        logger.info(
+            "oauth.token_exchange.started mode=%s has_verifier=%s",
+            mode,
+            bool(verifier),
+        )
 
         if mode == "google_direct" or not (url and key):
             google_cid, google_secret = self.get_google_oauth_client(user_id)
             if not google_cid:
+                logger.warning("oauth.token_exchange.failed stage=config mode=google_direct reason=missing_client_id")
                 raise CloudServiceError("Google OAuth Client ID or Supabase config is missing.")
             cb_url = redirect_uri or f"{APP_BASE_URL}/auth/callback"
             token_data: Dict[str, str] = {
@@ -732,7 +763,14 @@ class CloudService:
                 token_data["client_secret"] = google_secret
             resp = httpx.post("https://oauth2.googleapis.com/token", data=token_data, timeout=12.0)
             if resp.status_code >= 400:
-                raise CloudServiceError(f"Google OAuth exchange failed: {self._extract_error(resp)}")
+                err_msg = self._extract_error(resp)
+                logger.warning(
+                    "oauth.token_exchange.failed stage=google_token mode=google_direct status=%s err=%s",
+                    resp.status_code,
+                    err_msg,
+                )
+                raise CloudServiceError(f"Google OAuth exchange failed: {err_msg}")
+            logger.info("oauth.token_exchange.succeeded mode=google_direct status=%s", resp.status_code)
             tok_json = resp.json()
             access_tok = tok_json.get("access_token") or ""
             info_resp = httpx.get(
@@ -741,6 +779,7 @@ class CloudService:
                 timeout=12.0,
             )
             if info_resp.status_code >= 400:
+                logger.warning("oauth.token_exchange.failed stage=google_userinfo status=%s", info_resp.status_code)
                 raise CloudServiceError("Could not fetch Google user profile.")
             uinfo = info_resp.json()
             email = uinfo.get("email") or ""
@@ -761,18 +800,27 @@ class CloudService:
             timeout=12.0,
         )
         if resp.status_code >= 400:
-            raise CloudServiceError(f"Google OAuth exchange failed: {self._extract_error(resp)}")
+            err_msg = self._extract_error(resp)
+            logger.warning(
+                "oauth.token_exchange.failed stage=supabase_token mode=supabase status=%s err=%s",
+                resp.status_code,
+                err_msg,
+            )
+            raise CloudServiceError(f"Google OAuth exchange failed: {err_msg}")
+        logger.info("oauth.token_exchange.succeeded mode=supabase status=%s", resp.status_code)
         return self._persist_auth_session(user_id, resp.json(), "google")
 
     def exchange_oauth_code_by_state(self, state_token: str, auth_code: str) -> Dict[str, Any]:
         """Consume a one-time persistent PKCE ``state_token`` and exchange ``auth_code``."""
         clean_state = (state_token or "").strip()
         if not clean_state:
+            logger.warning("oauth.pkce_verifier.missing reason=empty_state_token")
             raise CloudServiceError("OAuth state token is missing.")
         now_dt = utcnow()
         with get_session() as session:
             rec = session.get(OAuthPKCEState, clean_state)
             if rec is None:
+                logger.warning("oauth.pkce_verifier.missing sid_prefix=%s reason=state_not_found", clean_state[:8])
                 raise CloudServiceError("OAuth session expired or already used. Please start Google Sign-In again.")
             verifier = decrypt_sensitive(rec.code_verifier)
             mode = rec.provider or "supabase"
@@ -782,7 +830,9 @@ class CloudService:
             session.delete(rec)
             session.commit()
         if expired:
+            logger.warning("oauth.pkce_verifier.missing sid_prefix=%s reason=state_expired", clean_state[:8])
             raise CloudServiceError("OAuth session expired. Please start Google Sign-In again.")
+        logger.info("oauth.pkce_verifier.found sid_prefix=%s mode=%s", clean_state[:8], mode)
         if uid:
             self._set_pref(uid, "oauth_pkce_verifier", None)
         return self._complete_pkce_exchange(
