@@ -15,6 +15,7 @@ Matches "LEAKSEE · STEP 1 OF 2":
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Callable, Optional
 from urllib.parse import quote
@@ -714,16 +715,16 @@ class WelcomeView:
             try:
                 _apply_cfg()
                 page_url = getattr(self._page, "url", None)
-                prep = self._cloud_service.prepare_google_oauth_state(uid, page_url=page_url)
-                origin = resolve_app_origin(page_url)
+                prep = self._cloud_service.prepare_google_oauth_state(
+                    uid, page_url=page_url, page=self._page
+                )
+                origin = resolve_app_origin(page_url, page=self._page)
                 start_url = f"{origin}/auth/google/start?sid={quote(prep['state_token'], safe='')}"
                 if isinstance(self._page, ft.Page) and hasattr(self._page, "run_task"):
                     async def _launch_async():
                         try:
                             launcher = ft.UrlLauncher()
-                            if hasattr(self._page, "services") and launcher not in self._page.services:
-                                self._page.services.append(launcher)
-                                self._page.update()
+                            await asyncio.sleep(0.05)
                             await launcher.launch_url(start_url, web_only_window_name="_self")
                         except Exception as lx:
                             logger.warning("Onboarding UrlLauncher failed: %s", redact_secrets(str(lx)))

@@ -119,6 +119,25 @@ def set_page_cookies(page: Any, cookies: Dict[str, str]) -> None:
         data["_leaksee_cookies"] = dict(cookies)
 
 
+def get_page_origin(page: Any) -> Optional[str]:
+    """Return the external HTTP(S) origin captured from the WebSocket handshake."""
+    if page is None:
+        return None
+    data = getattr(page, "data", None)
+    if isinstance(data, dict):
+        origin = data.get("_leaksee_origin")
+        if isinstance(origin, str) and origin.strip():
+            return origin.strip().rstrip("/")
+    return None
+
+
+def set_page_origin(page: Any, origin: Optional[str]) -> None:
+    """Attach the resolved external HTTP(S) origin to ``page.data``."""
+    if page is not None and isinstance(origin, str) and origin.strip():
+        data = _ensure_page_data(page)
+        data["_leaksee_origin"] = origin.strip().rstrip("/")
+
+
 def resolve_active_user_id(
     page: Any = None,
     *,

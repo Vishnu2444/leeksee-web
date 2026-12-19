@@ -134,25 +134,52 @@ def normalize_supabase_url(raw_url: Optional[str]) -> str:
     return cleaned
 
 
-def resolve_oauth_redirect_url(page_url: Optional[str] = None) -> str:
+def resolve_oauth_redirect_url(page_url: Optional[str] = None, *, page: Any = None) -> str:
     """
     Determine the safest OAuth callback URL matching the active browser origin
-    unless explicitly pinned via `LEAKSEE_APP_URL`.
+    unless explicitly pinned via `LEAKSEE_APP_URL` or `RENDER_EXTERNAL_URL`.
     Handles both `http(s)://` URLs and Flet WebSocket `ws(s)://` page URLs.
     """
-    return f"{resolve_app_origin(page_url)}/auth/callback"
+    return f"{resolve_app_origin(page_url, page=page)}/auth/callback"
 
 
-def resolve_app_origin(page_url: Optional[str] = None) -> str:
-    """Return canonical HTTP(S) origin for redirects, converting `ws(s)://` page URLs."""
+def resolve_app_origin(page_url: Optional[str] = None, *, page: Any = None) -> str:
+    """
+    Return canonical HTTP(S) origin for redirects.
+
+    Priority:
+    1. Explicit `LEAKSEE_APP_URL`
+    2. Render-provided `RENDER_EXTERNAL_URL`
+    3. External proxy origin captured from WebSocket handshake on `page`
+    4. `page_url` (converting `ws`/`wss` -> `http`/`https`, upgrading non-local Render hosts to `https`)
+    5. `APP_BASE_URL`
+    """
     explicit = os.getenv("LEAKSEE_APP_URL", "").strip().rstrip("/")
     if explicit:
         return explicit
+
+    render_ext = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    if render_ext:
+        return render_ext
+
+    if page is not None:
+        try:
+            from utils.session_context import get_page_origin
+            ws_origin = get_page_origin(page)
+            if ws_origin:
+                return ws_origin
+        except Exception:
+            pass
+
     if page_url:
         parsed = urlparse(page_url.strip())
         scheme_map = {"http": "http", "https": "https", "ws": "http", "wss": "https"}
         mapped_scheme = scheme_map.get(parsed.scheme.lower())
         if mapped_scheme and parsed.netloc:
+            host = (parsed.hostname or "").lower()
+            is_local = host in {"localhost", "127.0.0.1", "::1"}
+            if not is_local and (os.getenv("RENDER") or host.endswith(".onrender.com")):
+                mapped_scheme = "https"
             return f"{mapped_scheme}://{parsed.netloc}"
     return APP_BASE_URL.rstrip("/")
 
@@ -595,10 +622,11 @@ class CloudService:
         user_id: Optional[int] = None,
         redirect_url: Optional[str] = None,
         page_url: Optional[str] = None,
+        page: Any = None,
         ttl_seconds: int = 900,
     ) -> Dict[str, str]:
         """Create persistent encrypted one-time PKCE state in DB and return metadata."""
-        raw_redirect = redirect_url.strip() if redirect_url else resolve_oauth_redirect_url(page_url)
+        raw_redirect = redirect_url.strip() if redirect_url else resolve_oauth_redirect_url(page_url, page=page)
         cb_url = validate_https_url(raw_redirect, allow_localhost=True)
         verifier, challenge = generate_pkce_pair()
         auth_url, mode = self._build_google_authorize_url(

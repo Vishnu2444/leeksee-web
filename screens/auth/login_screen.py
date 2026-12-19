@@ -13,6 +13,7 @@ entering the main financial workspace:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Callable, Optional
 from urllib.parse import quote
@@ -92,6 +93,10 @@ class LoginView:
             "",
             size=12,
             weight=ft.FontWeight.W_600,
+            visible=False,
+        )
+        self._google_direct_link = ft.TextButton(
+            "Tap here if Google Sign-In didn't open →",
             visible=False,
         )
 
@@ -215,27 +220,27 @@ class LoginView:
             if uid:
                 self._cloud_service.set_remember_me(uid, bool(self._remember_checkbox.value))
             page_url = getattr(self._page, "url", None)
-            prep = self._cloud_service.prepare_google_oauth_state(uid, page_url=page_url)
-            origin = resolve_app_origin(page_url)
+            prep = self._cloud_service.prepare_google_oauth_state(
+                uid, page_url=page_url, page=self._page
+            )
+            origin = resolve_app_origin(page_url, page=self._page)
             start_url = f"{origin}/auth/google/start?sid={quote(prep['state_token'], safe='')}"
+            self._google_direct_link.url = ft.Url(url=start_url, target=ft.UrlTarget.SELF)
+            self._google_direct_link.visible = True
             if isinstance(self._page, ft.Page) and hasattr(self._page, "run_task"):
                 async def _launch_async():
                     try:
                         launcher = ft.UrlLauncher()
-                        if hasattr(self._page, "services") and launcher not in self._page.services:
-                            self._page.services.append(launcher)
-                            self._page.update()
+                        await asyncio.sleep(0.05)
                         await launcher.launch_url(start_url, web_only_window_name="_self")
                     except Exception as launch_ex:
                         logger.warning("Login UrlLauncher failed: %s", redact_secrets(str(launch_ex)))
 
                 self._page.run_task(_launch_async)
-            self._show_manual_code = True
             self._set_status(
                 "Redirecting to Google Sign-In... Complete sign-in in the browser.",
                 is_success=False,
             )
-            self._rebuild_ui()
         except Exception as ex:
             self._set_status(str(ex), is_error=True)
 
@@ -425,6 +430,7 @@ class LoginView:
             ),
             self._status_text,
             google_btn,
+            self._google_direct_link,
             manual_code_row,
             ft.Row(
                 alignment=ft.MainAxisAlignment.CENTER,

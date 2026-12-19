@@ -392,7 +392,12 @@ try:
                 except Exception as exc:
                     return _err_redirect(f"Google Sign-In failed: {exc}")
 
-            # Fallback for SPA / direct test visits without HttpOnly PKCE cookie
+            if code:
+                return _err_redirect(
+                    "Google Sign-In session cookie missing or expired. Please click Continue with Google again."
+                )
+
+            # Non-code / stray callback visit
             resp = RedirectResponse(url="/", status_code=302)
             resp.delete_cookie("leaksee_pkce", path="/")
             return resp
@@ -445,7 +450,7 @@ try:
         web_app._leaksee_routes_installed = True  # type: ignore[attr-defined]
         return web_app
 
-    # Capture WebSocket handshake cookies into each session's Page.data
+    # Capture WebSocket handshake cookies and forwarded external origin into Page.data
     _orig_fletapp_handle = _fa.FletApp.handle
     if not getattr(_orig_fletapp_handle, "_leaksee_patched", False):
         async def _compat_fletapp_handle(self, websocket):
@@ -453,6 +458,27 @@ try:
                 setattr(self, "_leaksee_ws_cookies", dict(websocket.cookies))
             except Exception:
                 setattr(self, "_leaksee_ws_cookies", {})
+            try:
+                proto = (
+                    websocket.headers.get("x-forwarded-proto")
+                    or ("https" if getattr(websocket.url, "scheme", "") == "wss" else "http")
+                ).split(",")[0].strip().lower()
+                if proto in {"ws", "wss"}:
+                    proto = "https" if proto == "wss" else "http"
+                host = (
+                    websocket.headers.get("x-forwarded-host")
+                    or websocket.headers.get("host")
+                    or getattr(websocket.url, "netloc", "")
+                ).split(",")[0].strip()
+                if host:
+                    hostname = host.split(":")[0].lower()
+                    if hostname not in {"localhost", "127.0.0.1", "::1"} and (
+                        os.getenv("RENDER") or hostname.endswith(".onrender.com")
+                    ):
+                        proto = "https"
+                    setattr(self, "_leaksee_ws_origin", f"{proto}://{host}")
+            except Exception:
+                pass
             return await _orig_fletapp_handle(self, websocket)
 
         _compat_fletapp_handle._leaksee_patched = True  # type: ignore[attr-defined]
@@ -461,16 +487,19 @@ try:
     _orig_flet_app_factory = _fw.app
     if not getattr(_orig_flet_app_factory, "_leaksee_patched", False):
         def _compat_flet_app(main, before_main=None, **kwargs):
-            from utils.session_context import set_page_cookies
+            from utils.session_context import set_page_cookies, set_page_origin
 
             async def _leaksee_before_main(page):
-                # Pull cookies captured on FletApp WebSocket handshake onto page.data
+                # Pull cookies & origin captured on FletApp WebSocket handshake onto page.data
                 try:
                     sess = getattr(page, "session", None)
                     conn = getattr(sess, "connection", None) if sess is not None else None
                     ws_cookies = getattr(conn, "_leaksee_ws_cookies", None) if conn is not None else None
                     if isinstance(ws_cookies, dict):
                         set_page_cookies(page, ws_cookies)
+                    ws_origin = getattr(conn, "_leaksee_ws_origin", None) if conn is not None else None
+                    if isinstance(ws_origin, str) and ws_origin:
+                        set_page_origin(page, ws_origin)
                 except Exception:
                     pass
                 if before_main is not None:

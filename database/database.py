@@ -50,6 +50,7 @@ def _create_app_engine(db_url: str = DATABASE_URL) -> Engine:
     if is_postgresql_url(db_url):
         return create_engine(
             db_url,
+            connect_args={"prepare_threshold": None},
             pool_pre_ping=True,
             pool_size=5,
             max_overflow=10,

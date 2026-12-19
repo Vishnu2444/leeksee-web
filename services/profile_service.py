@@ -144,8 +144,20 @@ class ProfileService:
             repo.create(user)
             session.commit()
             session.refresh(user)
+            new_user_id = user.id
             session.expunge(user)
-            return user
+
+        # Ensure brand-new Google/Email OAuth users start with default categories
+        try:
+            from services.category_service import CategoryService
+            cat_srv = CategoryService()
+            if not cat_srv.list_categories(new_user_id):
+                suggestions = cat_srv.get_suggestions_for_profession("Other")
+                cat_srv.accept_suggestions(new_user_id, suggestions)
+        except Exception as exc:
+            logger.debug("Default OAuth category seeding skipped: %s", exc)
+
+        return user
 
     def has_user(self) -> bool:
         """Return True if an active profile exists (scoped to session in multi-user mode)."""

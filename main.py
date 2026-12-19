@@ -815,14 +815,15 @@ def main(page: ft.Page) -> None:
                 },
                 ttl_seconds=60,
             )
-            commit_url = f"{resolve_app_origin(page_url_str)}/auth/email/session?tok={quote(tok, safe='')}"
+            commit_url = (
+                f"{resolve_app_origin(page_url_str, page=page)}"
+                f"/auth/email/session?tok={quote(tok, safe='')}"
+            )
 
             async def _commit_cookie_async():
                 try:
                     launcher = ft.UrlLauncher()
-                    if hasattr(page, "services") and launcher not in page.services:
-                        page.services.append(launcher)
-                        page.update()
+                    await asyncio.sleep(0.05)
                     await launcher.launch_url(commit_url, web_only_window_name="_self")
                 except Exception:
                     pass
@@ -893,14 +894,12 @@ def main(page: ft.Page) -> None:
         page_url_str = str(getattr(page, "url", "") or "")
         is_web_http = page_url_str.startswith(("http://", "https://", "ws://", "wss://"))
         if has_cookie and is_web_http and hasattr(page, "run_task"):
-            logout_url = f"{resolve_app_origin(page_url_str)}/auth/logout"
+            logout_url = f"{resolve_app_origin(page_url_str, page=page)}/auth/logout"
 
             async def _logout_redirect_async():
                 try:
                     launcher = ft.UrlLauncher()
-                    if hasattr(page, "services") and launcher not in page.services:
-                        page.services.append(launcher)
-                        page.update()
+                    await asyncio.sleep(0.05)
                     await launcher.launch_url(logout_url, web_only_window_name="_self")
                 except Exception:
                     pass

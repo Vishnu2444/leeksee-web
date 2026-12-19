@@ -29,6 +29,7 @@ Matches Settings screen:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import logging
 import os
@@ -1085,9 +1086,7 @@ class PersonalizationView:
             async def _launch_async():
                 try:
                     launcher = ft.UrlLauncher()
-                    if hasattr(self._page, "services") and launcher not in self._page.services:
-                        self._page.services.append(launcher)
-                        self._page.update()
+                    await asyncio.sleep(0.05)
                     await launcher.launch_url(target_url, web_only_window_name="_self")
                 except Exception as launch_ex:
                     logger.warning("UrlLauncher failed: %s", redact_secrets(str(launch_ex)))
@@ -1098,8 +1097,12 @@ class PersonalizationView:
             try:
                 _save_optional_cloud_fields()
                 page_url = getattr(self._page, "url", None)
-                auth_url = self._cloud_service.start_google_oauth(user_id, page_url=page_url)
-                _launch_external_url(auth_url)
+                prep = self._cloud_service.prepare_google_oauth_state(
+                    user_id, page_url=page_url, page=self._page
+                )
+                origin = resolve_app_origin(page_url, page=self._page)
+                start_url = f"{origin}/auth/google/start?sid={quote(prep['state_token'], safe='')}"
+                _launch_external_url(start_url)
                 status_txt.value = (
                     "Redirecting to Google Sign-In... If your browser stays here, "
                     "complete sign-in or paste the ?code= / callback URL below."
@@ -2706,15 +2709,18 @@ class PersonalizationView:
                 return
             try:
                 page_url = getattr(self._page, "url", None) if self._page else None
-                prep = self._cloud_service.prepare_google_oauth_state(user_id, page_url=page_url)
-                start_url = f"{resolve_app_origin(page_url)}/auth/google/start?sid={quote(prep['state_token'], safe='')}"
+                prep = self._cloud_service.prepare_google_oauth_state(
+                    user_id, page_url=page_url, page=self._page
+                )
+                start_url = (
+                    f"{resolve_app_origin(page_url, page=self._page)}"
+                    f"/auth/google/start?sid={quote(prep['state_token'], safe='')}"
+                )
                 if isinstance(self._page, ft.Page) and hasattr(self._page, "run_task"):
                     async def _launch_async():
                         try:
                             launcher = ft.UrlLauncher()
-                            if hasattr(self._page, "services") and launcher not in self._page.services:
-                                self._page.services.append(launcher)
-                                self._page.update()
+                            await asyncio.sleep(0.05)
                             await launcher.launch_url(start_url, web_only_window_name="_self")
                         except Exception as launch_ex:
                             logger.warning("Settings Google UrlLauncher failed: %s", redact_secrets(str(launch_ex)))
